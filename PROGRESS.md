@@ -17,8 +17,8 @@ bench result.
 | Device types | 9 types, 23 versions, all YAML; `hp.3455a` 1.1.0 also has a helper module. 3 are verified (E3631A, generic SCPI, raw); the rest are partly tried on the bench (see below). |
 | CLI `gpibctl` | Everything the server offers, plus menu mode, an interactive shell and `docs`. Standard library only, downloadable from the web client. |
 | Web client | Instrument pages, live charts, analyzer traces (rectangular, Smith, polar), locks, instance editor, type browser, YAML editor, new-type wizard (with a Helpers step), raw console, Docs. |
-| Helpers | Types may come with a Python helper module for what the YAML can't express (encode, parse, fields, sim slots), run in a MicroPython seccomp sandbox on the Pi. Built and tested on Windows (CPython mode); the sandbox build script and the Pi-side tests are not yet run on the Pi (see open items). |
-| Testing | 106 unit tests against the simulator (2 more, the sandbox escape tests, run only where the sandbox runtime is built). The simulator test of a type or draft (`types.test`), simulated instruments on board 9, and the read-only Check of a real instrument (`dev.check`). CI builds and installs the Pi installer. |
+| Helpers | Types may come with a Python helper module for what the YAML can't express (encode, parse, fields, sim slots), run in a MicroPython seccomp sandbox on the Pi. Built on the Pi by `deploy/build-helper-runtime.sh` (2026-11-28); the helper tests pass there in the sandbox, and in CPython mode on Windows. |
+| Testing | 106 unit tests against the simulator (the sandbox tests run where the runtime is built, as on the Pi; 2 others only where it isn't). The simulator test of a type or draft (`types.test`), simulated instruments on board 9, and the read-only Check of a real instrument (`dev.check`). CI builds and installs the Pi installer. |
 | Documentation | Guides for adding a device, the type format, and simulation and testing (in the web client and `gpibctl docs`); device notes and manuals for 5 instruments. |
 | Test scripts | `cli/gpibctl/api.py` with supply, meter and thermometer roles; `scripts/nickel_plating.py` (simulator only so far). |
 
@@ -28,7 +28,7 @@ All on GPIB board 0 of the Pi.
 
 | Address | Instrument | Instance | Type (latest) | Verified | Tried on the bench | Notes |
 |---|---|---|---|---|---|---|
-| 1 | HP 3455A DVM | `dmm1` | `hp.3455a` 1.1.0 (1.0.0 on the bench) | no | Status bytes decoded; DC volts settings; 1.1.0 not yet tried | [hp-3455a](docs/devices/hp-3455a/README.md) |
+| 1 | HP 3455A DVM | `dmm1` | `hp.3455a` 1.1.0 | no | Status bytes decoded; DC volts settings; 1.1.0's settings and readouts read back on the bench (Check) | [hp-3455a](docs/devices/hp-3455a/README.md) |
 | 5 | HP 6632A supply | `bench-psu` | `hp.6632a` 1.4.0 | no | All queries (ROM B01); settings are write-only on this unit; output never turned on | [hp-6632a](docs/devices/hp-6632a/README.md) |
 | 8 | Agilent E3631A supply | `e3631a` | `agilent.e3631a` 1.1.0 | yes | Settings, output, tracking (phases 1 to 3) | none yet (see open items) |
 | 16 | HP 8714ES network analyzer | `vna` | `hp.8714es` 1.3.0 | no | Every query (firmware E.06.02); binary traces, *OPC? waits, single sweep | [hp-8714es](docs/devices/hp-8714es/README.md) |
@@ -66,7 +66,7 @@ Until then, `generic.scpi` or `generic.raw` gives raw access.
 | 2026-11-28 | `c184b8e` | Open web pages reload when the server's web files change. |
 | 2026-11-28 | `f046ca3`..`58f9a91` | 3457A 1.2.0 to 1.3.1: HIRES digit, overload, NPLC list, uncertainty from the specifications, read-backs, 30 s timeout; DC volts and ohms on the bench. |
 | 2026-11-28 | `834ce57` | Guides for adding a device; simulator test of types; simulated instruments on board 9; read-only Check; web Docs and the new-type wizard; `gpibctl docs`. |
-| 2026-11-28 | (uncommitted) | Device helpers ([design](docs/design-device-helpers.md)): helper modules with types, the MicroPython seccomp sandbox (spike passed on the Pi), wizard Helpers step, editor and CLI support, `hp.3455a` 1.1.0. |
+| 2026-11-28 | `779632e`, `1502bfe` | Device helpers ([design](docs/design-device-helpers.md)): helper modules with types, the MicroPython seccomp sandbox (built on the Pi; runner fix: no stdout flush, which is fsync in MicroPython), wizard Helpers step, editor and CLI support, `hp.3455a` 1.1.0. Instrument cards' controls no longer overflow narrow cards. |
 
 **Phases of PLAN.md:**
 - 0 to 3: done.
@@ -117,12 +117,13 @@ Until then, `generic.scpi` or `generic.raw` gives raw access.
 
 ## Open items
 
-- **Helper sandbox on the Pi:** run `deploy/build-helper-runtime.sh` there (the spike built the
-  same variant by hand), then the `SandboxTest` tests with `GPIBREMOTE_HELPER_RUNTIME`, and try
-  the wizard's Helpers step against the Pi. Until then the Pi runs built-in helpers in CPython
-  and refuses helper code from clients. CI doesn't build the runtime yet.
-- **`hp.3455a` 1.1.0 on the bench:** switch `dmm1` to it and run the read-only
-  `gpibctl check dmm1 --settings-only` (with the owner's OK), compare with the front panel.
+- **Helper sandbox:** built and tested on the Pi. Not yet tried: the wizard's Helpers step
+  against the Pi. CI doesn't build the runtime.
+- **`hp.3455a` 1.1.0 on the bench:** `gpibctl check dmm1` passed (2026-11-28, `dmm1` switched
+  to 1.1.0 with restore off, then back to 1.0.0): all six settings decoded (DCV, AUTO, INT, high
+  resolution on, auto-cal on, math off) and the readouts read (reading -0.119402 V, setup
+  `;F=>`, `range_shown` 1, the 1 V range under autorange). Still to do: compare with the front
+  panel, and `range_shown` with inputs on other ranges. `dmm1` runs 1.1.0 since 2026-11-28.
 
 - **`hp.3456a` 1.0.0 has three truncated option labels:**
   - `OHM_OC` and `OHMF_OC` (`{label: 2-wire kilohms, offset compensated, ...}`) lose "offset

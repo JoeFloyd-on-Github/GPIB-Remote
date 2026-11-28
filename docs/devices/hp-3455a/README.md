@@ -65,6 +65,12 @@ are compared over all 1260 combinations of settings in `tests/test_helpers.py`.
 the autorange bit is low, presumably the one the meter has picked. Not yet checked on the bench
 with inputs on different ranges.
 
+On the bench (2026-11-28): 1.1.0's read-only settings check passed: function, range, trigger,
+high resolution, auto-cal and math all decoded from the status bytes (DCV, AUTO, INT, on, on,
+off); math Y and Z can't be read back. The full check read the readouts too: a reading of
+-0.119402 V, setup `;F=>`, and `range_shown` 1 (the 1 V range, picked by autorange). Other
+ranges are still to be checked. `dmm1` runs 1.1.0 since then.
+
 ## Server behaviour
 
 - `restore: true`: the server keeps the last settings it sent and reapplies them when the meter
