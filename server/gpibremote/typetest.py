@@ -122,6 +122,7 @@ async def simulate(dtype):
 
     def mark():
         sim.errors.clear()
+        sim.problems.clear()
         return len(sim.log)
 
     def sent(n):
@@ -129,6 +130,9 @@ async def simulate(dtype):
 
     def sim_refused(n):
         """The simulator queues an error for a command it couldn't match to the type."""
+        if sim.problems:
+            probs, sim.problems[:] = list(sim.problems), []
+            return "a helper failed in the simulator: %s" % "; ".join(probs)
         if sim.errors:
             errs, sim.errors[:] = list(sim.errors), []
             return "the simulator didn't recognise %s (it answered %s)" % (
@@ -136,6 +140,12 @@ async def simulate(dtype):
         return None
 
     try:
+        # Helper module: its examples ran when the type was loaded (it wouldn't load otherwise)
+        if dtype.helpers is not None:
+            info = dtype.helper_info
+            rep.add("helpers", "EXAMPLES", True, "%d examples pass for %s (%s)" % (
+                len(info.get("examples") or ()), ", ".join(sorted(info.get("slots") or {})),
+                "sandboxed" if info.get("sandboxed") else "not sandboxed"))
         # Identity
         n = mark()
         if dtype.probe:
@@ -171,7 +181,7 @@ async def simulate(dtype):
                 rep.add("set", key, False, bad, sent(n))
                 continue
             got, src = entry.get("value"), entry.get("source")
-            if d.get("readback") and src == "read" and not _same(got, value, d):
+            if d.get("readback") and "field" not in d["readback"] and src == "read" and not _same(got, value, d):
                 rep.add("set", key, None, "set %s; the simulator can't encode settings in the %r readout "
                         "(it answers sim.readouts.%s), so it read back %s. Check this one on the instrument."
                         % (_show(value), d["readback"]["readout"], d["readback"]["readout"], _show(got)), sent(n))

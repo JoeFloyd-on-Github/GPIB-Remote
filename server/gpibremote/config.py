@@ -22,6 +22,8 @@ DEFAULTS = {
     # A simulated board beside the real ones: an instance created on it gets an instrument
     # simulated from its type, for trying a type without hardware. null turns it off.
     "sim_board": 9,
+    # Device helpers (docs/design-device-helpers.md): the sandboxed runtime and its limits.
+    "helpers": {},
 }
 
 # Simulated bench used by `--backend sim` when the config names no instruments.

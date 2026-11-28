@@ -85,6 +85,7 @@ class InstanceRuntime:
         self._ready = False
         self._next_poll = {}
         self.saved = {}            # key -> value: settings to restore (types with restore: true)
+        self.helper_errors = {}    # readout key -> why its helper fields couldn't be worked out
         self.update(raw, dtype)
         self.saved = self._load_saved()
 
@@ -101,6 +102,7 @@ class InstanceRuntime:
         self.safe_state = raw.get("safe_state") or {}
         self._ready = False
         self._next_poll = {}
+        self.helper_errors = {}
         self.cache = {k: v for k, v in self.cache.items() if self._known(k)}
         self.saved = {k: v for k, v in self.saved.items() if self._known(k)}
 
@@ -186,7 +188,8 @@ class InstanceRuntime:
         return {"id": self.id, "name": self.raw.get("name", self.id), "type": self.t.ref,
                 "title": self.t.title, "address": {"board": self.board, "pad": self.pad, "sad": self.sad},
                 "revision": self.raw.get("revision"), "online": self.online,
-                "lock": self.lock.info() if self.lock else None, "poll_mode": self.poll_mode}
+                "lock": self.lock.info() if self.lock else None, "poll_mode": self.poll_mode,
+                "helper_errors": dict(self.helper_errors)}
 
     # -- locks --------------------------------------------------------------
     def check_control(self, session):
@@ -321,9 +324,9 @@ class InstanceRuntime:
             steps = ([("t", None)] if d.get("trigger") == "get" else []) + [("r", None)]
             resp = (await self._transact(steps))[-1]
             try:
-                return self._publish_reading(key, self.t.parse(d, resp))
+                return self._publish_reading(key, self.t.parse(d, resp, ch, self._values(ch)))
             except ValueError as exc:
-                raise DeviceError("bad_response", str(exc))
+                raise DeviceError(getattr(exc, "code", "bad_response"), str(exc), getattr(exc, "details", None))
         if not template or not fresh:
             entry = self.cache.get(key)
             if entry is None:
@@ -347,9 +350,10 @@ class InstanceRuntime:
         resps = await self._transact(steps)
         resp = resps[-2] if add else resps[-1]
         try:
-            value = self.t.parse_block(d, resp) if isinstance(resp, bytes) else self.t.parse(d, resp)
+            value = self.t.parse_block(d, resp) if isinstance(resp, bytes) else \
+                self.t.parse(d, resp, ch, self._values(ch))
         except ValueError as exc:
-            raise DeviceError("bad_response", str(exc))
+            raise DeviceError(getattr(exc, "code", "bad_response"), str(exc), getattr(exc, "details", None))
         if section == "readouts":
             if d.get("overload") and isinstance(value, float) and abs(value) >= 0.99 * float(d["overload"]):
                 return self._publish_reading(key, OVERLOAD)
@@ -367,18 +371,56 @@ class InstanceRuntime:
         self.hub.broadcast({"event": "reading", "instance": self.id, "key": key,
                             "value": value, "t": entry["t"]}, instance=self.id)
         ch, rname = self.t.split_key(key)
+        fields = self._fields(key, rname, ch, value)
         for cname in self.t.inferred_by.get(rname, ()):
             try:
-                decoded = self.t.status_value(cname, value)
-            except ValueRejected:
+                decoded = self.t.status_value(cname, value, fields)
+            except ValueRejected as exc:
+                if fields is not None:
+                    self._helper_problem(key, "%s: %s" % (cname, exc))
                 decoded = None
             if decoded is not None:
                 ckey = "%s.%s" % (ch, cname) if ch else cname
                 self._publish_state(ckey, decoded, self.t.status_spec(cname)[1], by="server: from %s" % key)
         for dname in self.t.decoded_by.get(rname, ()):   # readings decoded from this one (status bits)
             dkey = "%s.%s" % (ch, dname) if ch else dname
-            self._publish_reading(dkey, self.t.decode_value(dname, value, lambda c: self._setting(c, ch)))
+            try:
+                dval = self.t.decode_value(dname, value, lambda c: self._setting(c, ch), fields)
+            except ValueRejected as exc:
+                self._helper_problem(key, "%s: %s" % (dname, exc))
+                dval = None
+            self._publish_reading(dkey, dval)
         return entry
+
+    def _values(self, ch=None):
+        """setting(name) -> a control's present value, for helpers' `needs`."""
+        return lambda name: (self._setting(name, ch) or {}).get("value")
+
+    def _fields(self, key, rname, ch, value):
+        """A readout's helper fields (readouts.X.fields) for this reading, or None. Worked out
+        once per reading; a failure leaves the settings decoded from them unknown, and is told."""
+        if not (self.t.readouts.get(rname) or {}).get("fields") or value == OVERLOAD:
+            return None
+        from .helpers import HelperFailure
+        try:
+            fields = self.t.fields_value(rname, value, ch, self._values(ch))
+        except HelperFailure as exc:
+            self._helper_problem(key, str(exc), exc.details)
+            return None
+        if self.helper_errors.pop(key, None) is not None:
+            self.hub.broadcast({"event": "helper_error", "instance": self.id, "key": key, "error": None},
+                               instance=self.id)
+        return fields
+
+    def _helper_problem(self, key, msg, details=None):
+        log.warning("%s: %s: helper: %s", self.id, key, msg)
+        first = self.helper_errors.get(key) != msg
+        self.helper_errors[key] = msg
+        if first:
+            ev = {"event": "helper_error", "instance": self.id, "key": key, "error": msg}
+            if details:
+                ev["details"] = details
+            self.hub.broadcast(ev, instance=self.id)
 
     def _setting(self, cname, ch=None):
         """A control's state entry (channel-scoped when it is per channel) with `order`, the count of
@@ -422,7 +464,7 @@ class InstanceRuntime:
 
     async def _apply(self, key, d, ch, value, by):
         check = bool(self.t.check_errors and self.t.error_query)
-        steps, cmd = self._item_steps(d["set"], d, ch, self.t.format_value(d, value))
+        steps, cmd = self._item_steps(d["set"], d, ch, self.t.format_value(d, value, ch, self._values(ch)))
         # Empty the error queue first, so errors left by earlier commands (a poll the instrument
         # refused in its present mode, say) aren't blamed on this set.
         steps = ([self._drain_step()] if check else []) + steps + [("w", cmd)]
@@ -442,9 +484,9 @@ class InstanceRuntime:
         entry = None
         if d.get("get"):
             try:
-                value = self.t.parse(d, resp[-1])
+                value = self.t.parse(d, resp[-1], ch, self._values(ch))
             except ValueError as exc:
-                raise DeviceError("bad_response", str(exc))
+                raise DeviceError(getattr(exc, "code", "bad_response"), str(exc), getattr(exc, "details", None))
             entry = self._publish_state(key, value, "read", by=by)
         elif d.get("readback"):     # read the status it is decoded from, to show what the instrument took
             try:
@@ -545,8 +587,13 @@ class InstanceRuntime:
         await self._transact([("w", c) for c in self.t.safe_off])
         for key in self.t.keys("controls"):
             d = self.t.item(key)[3]
-            if any(c == self.t.render(d["set"], value=self.t.format_value(d, False)) for c in self.t.safe_off) \
-                    and d.get("kind") == "bool":
+            if d.get("kind") != "bool":
+                continue
+            try:
+                off = self.t.render(d["set"], value=self.t.format_value(d, False, self.t.split_key(key)[0]))
+            except ValueError:      # a helper that can't encode it
+                continue
+            if any(c == off for c in self.t.safe_off):
                 self._publish_state(key, False, "assumed", by="server: " + why)
         return True
 

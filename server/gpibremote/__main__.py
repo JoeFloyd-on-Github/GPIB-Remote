@@ -7,7 +7,7 @@ import os
 import signal
 import sys
 
-from . import __version__, config
+from . import __version__, config, helpers
 from .backends import open_backend
 from .backends.sim import SimBackend, TypeSimInstrument
 from .bus import Bus
@@ -65,6 +65,10 @@ def make_bus(bcfg, registry):
 
 
 async def run(cfg):
+    host = helpers.configure(cfg.get("helpers"))
+    logging.info("device helpers: %s", "sandboxed (%s)" % host.runtime if host.sandboxed else
+                 "not sandboxed (no gpibhelper runtime); helper code from clients %s" % (
+                     "allowed (helpers.allow_unsandboxed)" if host.info()["uploads"] else "refused"))
     registry = Registry(cfg["data_dir"], cfg["builtin_types"], cfg["git"].get("enabled", True))
     await asyncio.get_running_loop().run_in_executor(None, registry.load)
     buses = {b.get("board", 0): make_bus(b, registry) for b in cfg["boards"]}
@@ -102,6 +106,7 @@ async def run(cfg):
         await manager.shutdown()
         for bus in buses.values():
             bus.close()
+        host.close()
 
 
 def main(argv=None):

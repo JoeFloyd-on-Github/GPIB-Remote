@@ -1,6 +1,7 @@
 # HP 3455A digital voltmeter
 
-Type `hp.3455a` 1.0.0. Bench unit at GPIB address 1.
+Type `hp.3455a` 1.1.0 (with a helper module, `1.1.0.helpers.py`); 1.0.0 decodes the same
+status bytes with case lists. Bench unit at GPIB address 1.
 
 ## Sources
 
@@ -49,6 +50,20 @@ resolution off; range 1; DC volts. `;F=>` is the same with high resolution on (b
 `>C=>` has math scale and trigger hold.
 
 So the whole configuration can be read back, and the server shows it as read, not assumed.
+
+**1.0.0 and 1.1.0.** 1.0.0 decodes the bytes with `readback` case lists: each setting looks at its
+own bits, so a garbled answer (a lost character, two trigger bits low) can still decode into
+plausible wrong settings, and the simulator can't build the answer for its settings (its test
+skips every read-back). 1.1.0's helper, `decode_setup`, checks every rule of the layout above
+(four characters; exactly one trigger bit low; exactly one of the auto-cal bits 5 and 6 set;
+bit 7 clear; known math, range and function codes) and refuses anything else, so the settings
+keep their last value and the instrument page says why. `encode_setup` is its inverse, so the
+simulator answers `B` for its settings and the simulator test reads every setting back. The two
+are compared over all 1260 combinations of settings in `tests/test_helpers.py`.
+
+1.1.0 also shows the range byte under autorange (`range_shown`): it still holds a range while
+the autorange bit is low, presumably the one the meter has picked. Not yet checked on the bench
+with inputs on different ranges.
 
 ## Server behaviour
 

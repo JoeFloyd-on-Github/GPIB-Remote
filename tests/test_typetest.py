@@ -31,7 +31,8 @@ SIM_BOARD = 9
 class SimulatorTest(unittest.TestCase):
     def test_every_builtin_type_passes(self):
         for path in sorted(glob.glob(os.path.join(BUILTIN, "*", "*.yaml"))):
-            t = DeviceType(_read(path))
+            hp = path[:-len(".yaml")] + ".helpers.py"
+            t = DeviceType(_read(path), builtin=True, helpers=_read(hp) if os.path.exists(hp) else None)
             with self.subTest(t.ref):
                 r = asyncio.run(typetest.simulate(t))
                 self.assertEqual([c for c in r["checks"] if c["ok"] is False], [])

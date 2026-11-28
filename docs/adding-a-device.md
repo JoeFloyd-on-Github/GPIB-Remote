@@ -302,6 +302,29 @@ Each row is something a manual says, and how it is written in the type.
   through the standard API ([api.md](api.md)).
 - **Names:** use the usual names where they fit (`voltage`, `output`, `function`, `reading`).
 
+### When the YAML can't express it
+
+Try the YAML first: `format`, enum tokens, `parse: {regex}`, and the status cases of section 11
+cover almost every instrument. Reach for a **helper module** only when the manual describes
+something they can't:
+- a value sent in an encoding no `format` gives (a bit mask as `#H00FF`, a value split over two
+  fields);
+- an answer no single pattern reads;
+- status bytes with rules that must all hold before they are trusted (the HP 3455A's `B` answer:
+  exactly one trigger bit low, exactly one of the auto-cal bits set), so a garbled answer is
+  reported instead of being decoded into wrong settings.
+
+A helper module is a few Python functions, each named on the control or readout it serves, with
+examples taken from the manual or the bench. In the wizard: name the functions on steps 4 and 5,
+then on step 7 (Helpers) press **Insert stubs**, fill them in, add `EXAMPLES` and press **Run
+examples**. With files: put `acme.dmm100-1.0.0.helpers.py` beside the YAML; `gpibctl type
+validate`, `test` and `push` pick it up. The slots, the module's contract and its limits are in
+[device-type-format.md, section 20](device-type-format.md#20-helpers); `hp.3455a` 1.1.0 is the
+worked example.
+
+Helper code runs in the server's sandbox. A server without it (see
+[pi-setup.md](pi-setup.md)) refuses types with helper code from clients.
+
 ## 4. Validate
 
 **In the web editor:** press **Validate**. Problems are listed as `path: message`, e.g.

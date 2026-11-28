@@ -2,6 +2,7 @@
 
 Layout of the data directory (its own git repo, branch `device-data`):
     types/<type>/<version>.yaml      types added at run time (built-ins live in the app)
+    types/<type>/<version>.helpers.py   a type version's helper module, if it has one
     instances/<id>.yaml              device instances
 Every change is a commit whose author is the client that made it. The server never talks to
 GitHub: the history is copied off the Pi from a PC with scripts/save_device_data.py.
@@ -18,6 +19,7 @@ import yaml
 from .devicetypes import DeviceType, TypeError_, parse_seconds, version_key
 
 log = logging.getLogger(__name__)
+HELPERS_SUFFIX = ".helpers.py"
 INSTANCE_ID = re.compile(r"^[a-z0-9][a-z0-9_\-]{0,47}$")
 SAFE = ("leave", "outputs_off")
 POLL_MODES = ("subscribed", "always", "off")
@@ -119,8 +121,10 @@ class Registry:
                     if not fn.endswith(".yaml"):
                         continue
                     path = os.path.join(tdir, fn)
+                    hpath = path[:-len(".yaml")] + HELPERS_SUFFIX
                     try:
-                        t = DeviceType(_read(path), builtin=builtin)
+                        t = DeviceType(_read(path), builtin=builtin,
+                                       helpers=_read(hpath) if os.path.exists(hpath) else None)
                         if t.name != tname or t.version + ".yaml" != fn:
                             raise TypeError_(["file must be %s/%s.yaml" % (t.name, t.version)])
                         old = self.types.get(t.name, {}).get(t.version)
@@ -168,12 +172,14 @@ class Registry:
             versions = sorted(self.types[name], key=version_key)
             latest = self.types[name][versions[-1]]
             out.append({"type": name, "versions": versions, "latest": latest.version,
-                        "title": latest.title, "verified": latest.verified, "builtin": latest.builtin})
+                        "title": latest.title, "verified": latest.verified, "builtin": latest.builtin,
+                        "helpers": latest.helper_source is not None})
         return out
 
-    def put_type(self, text, who, message=None):
-        """Store a new type version. Published versions are immutable."""
-        t = DeviceType(text)
+    def put_type(self, text, who, message=None, helpers=None):
+        """Store a new type version (with its helper module, if it has one). Published versions
+        are immutable, helpers included."""
+        t = DeviceType(text, helpers=helpers)
         with self._lock:
             old = self.types.get(t.name, {}).get(t.version)
             if old is not None:
@@ -182,9 +188,14 @@ class Registry:
                 raise RegistryError("conflict", "%s already exists with different content; "
                                     "published versions can't change, so raise the version" % t.ref)
             rel = "types/%s/%s.yaml" % (t.name, t.version)
+            paths = [rel]
+            if t.helper_source is not None:
+                paths.append("types/%s/%s%s" % (t.name, t.version, HELPERS_SUFFIX))
+                _write(os.path.join(self.data_dir, paths[1]), t.helper_source)
             _write(os.path.join(self.data_dir, rel), text)
             self.types.setdefault(t.name, {})[t.version] = t
-            self.git.commit([rel], who, message or "Add type %s" % t.ref)
+            self.git.commit(paths, who, message or "Add type %s%s" % (
+                t.ref, " with helpers %s" % t.helpers.hash if t.helpers else ""))
         return t, True
 
     # -- instances ----------------------------------------------------------

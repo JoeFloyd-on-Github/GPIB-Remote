@@ -14,10 +14,11 @@ bench result.
 | Area | State |
 |---|---|
 | Server on the Pi | Running as a systemd service: TCP 9000 (JSON Lines), HTTP and WebSocket 8080. Board 0 is the real bus; board 9 is a simulated board. |
-| Device types | 9 types, 22 versions, all YAML. 3 are verified (E3631A, generic SCPI, raw); the rest are partly tried on the bench (see below). |
+| Device types | 9 types, 23 versions, all YAML; `hp.3455a` 1.1.0 also has a helper module. 3 are verified (E3631A, generic SCPI, raw); the rest are partly tried on the bench (see below). |
 | CLI `gpibctl` | Everything the server offers, plus menu mode, an interactive shell and `docs`. Standard library only, downloadable from the web client. |
-| Web client | Instrument pages, live charts, analyzer traces (rectangular, Smith, polar), locks, instance editor, type browser, YAML editor, new-type wizard, raw console, Docs. |
-| Testing | 89 unit tests against the simulator. The simulator test of a type or draft (`types.test`), simulated instruments on board 9, and the read-only Check of a real instrument (`dev.check`). CI builds and installs the Pi installer. |
+| Web client | Instrument pages, live charts, analyzer traces (rectangular, Smith, polar), locks, instance editor, type browser, YAML editor, new-type wizard (with a Helpers step), raw console, Docs. |
+| Helpers | Types may come with a Python helper module for what the YAML can't express (encode, parse, fields, sim slots), run in a MicroPython seccomp sandbox on the Pi. Built and tested on Windows (CPython mode); the sandbox build script and the Pi-side tests are not yet run on the Pi (see open items). |
+| Testing | 106 unit tests against the simulator (2 more, the sandbox escape tests, run only where the sandbox runtime is built). The simulator test of a type or draft (`types.test`), simulated instruments on board 9, and the read-only Check of a real instrument (`dev.check`). CI builds and installs the Pi installer. |
 | Documentation | Guides for adding a device, the type format, and simulation and testing (in the web client and `gpibctl docs`); device notes and manuals for 5 instruments. |
 | Test scripts | `cli/gpibctl/api.py` with supply, meter and thermometer roles; `scripts/nickel_plating.py` (simulator only so far). |
 
@@ -27,7 +28,7 @@ All on GPIB board 0 of the Pi.
 
 | Address | Instrument | Instance | Type (latest) | Verified | Tried on the bench | Notes |
 |---|---|---|---|---|---|---|
-| 1 | HP 3455A DVM | `dmm1` | `hp.3455a` 1.0.0 | no | Status bytes decoded; DC volts settings | [hp-3455a](docs/devices/hp-3455a/README.md) |
+| 1 | HP 3455A DVM | `dmm1` | `hp.3455a` 1.1.0 (1.0.0 on the bench) | no | Status bytes decoded; DC volts settings; 1.1.0 not yet tried | [hp-3455a](docs/devices/hp-3455a/README.md) |
 | 5 | HP 6632A supply | `bench-psu` | `hp.6632a` 1.4.0 | no | All queries (ROM B01); settings are write-only on this unit; output never turned on | [hp-6632a](docs/devices/hp-6632a/README.md) |
 | 8 | Agilent E3631A supply | `e3631a` | `agilent.e3631a` 1.1.0 | yes | Settings, output, tracking (phases 1 to 3) | none yet (see open items) |
 | 16 | HP 8714ES network analyzer | `vna` | `hp.8714es` 1.3.0 | no | Every query (firmware E.06.02); binary traces, *OPC? waits, single sweep | [hp-8714es](docs/devices/hp-8714es/README.md) |
@@ -65,6 +66,7 @@ Until then, `generic.scpi` or `generic.raw` gives raw access.
 | 2026-11-28 | `c184b8e` | Open web pages reload when the server's web files change. |
 | 2026-11-28 | `f046ca3`..`58f9a91` | 3457A 1.2.0 to 1.3.1: HIRES digit, overload, NPLC list, uncertainty from the specifications, read-backs, 30 s timeout; DC volts and ohms on the bench. |
 | 2026-11-28 | `834ce57` | Guides for adding a device; simulator test of types; simulated instruments on board 9; read-only Check; web Docs and the new-type wizard; `gpibctl docs`. |
+| 2026-11-28 | (uncommitted) | Device helpers ([design](docs/design-device-helpers.md)): helper modules with types, the MicroPython seccomp sandbox (spike passed on the Pi), wizard Helpers step, editor and CLI support, `hp.3455a` 1.1.0. |
 
 **Phases of PLAN.md:**
 - 0 to 3: done.
@@ -86,7 +88,9 @@ Until then, `generic.scpi` or `generic.raw` gives raw access.
   - `rereads`, `assumes`, `unless`/`only`;
   - binary block traces, `add` (an extra digit), `overload`, and `accuracy` (uncertainty from
     the specification tables);
-  - menus, displays, roles, restore, and simulator hints.
+  - menus, displays, roles, restore, and simulator hints;
+  - helper modules (section 20 of the format): Python functions in four slots (encode, parse,
+    fields, sim), with `field:` consumers for settings decoded by a helper.
 
   All of it is documented in [docs/device-type-format.md](docs/device-type-format.md).
 - **Runtime:**
@@ -112,6 +116,13 @@ Until then, `generic.scpi` or `generic.raw` gives raw access.
   - the CLI zip is served by the server itself.
 
 ## Open items
+
+- **Helper sandbox on the Pi:** run `deploy/build-helper-runtime.sh` there (the spike built the
+  same variant by hand), then the `SandboxTest` tests with `GPIBREMOTE_HELPER_RUNTIME`, and try
+  the wizard's Helpers step against the Pi. Until then the Pi runs built-in helpers in CPython
+  and refuses helper code from clients. CI doesn't build the runtime yet.
+- **`hp.3455a` 1.1.0 on the bench:** switch `dmm1` to it and run the read-only
+  `gpibctl check dmm1 --settings-only` (with the owner's OK), compare with the front panel.
 
 - **`hp.3456a` 1.0.0 has three truncated option labels:**
   - `OHM_OC` and `OHMF_OC` (`{label: 2-wire kilohms, offset compensated, ...}`) lose "offset

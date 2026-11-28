@@ -28,7 +28,9 @@ zipped from the server's copy. Requests on one WebSocket are answered in order, 
   list of problems), `conflict`, `rejected` (value out of range or wrong kind), `locked` (with the
   holder in `details`), `not_locked`, `device_error` (the instrument's error queue reported one),
   `bad_response`, `timeout`, `gpib` (NI-488 mnemonic in `gpib`, e.g. `ENOL` = nothing at that
-  address), `internal`.
+  address), `helper_error` (a type's helper function failed: timed out, crashed or returned
+  something unusable; the traceback is in `details`), `refused` (the server won't run helper
+  code from clients), `internal`.
 
 ## Values and keys
 
@@ -54,25 +56,26 @@ the holder disconnects, or after the server's idle timeout (default 15 min). `de
 |---|---|---|
 | `hello` | `client`, `user`, `host` | `server`, `version`, `protocol`, `host`, `session` |
 | `ping` | | `t` |
-| `server.info` | | `version`, `protocol`, `uptime`, `boards` (`board`, `backend`; sim boards also `virtual`: true for the server's simulated board, where instances get a simulated instrument), `sessions` (`id`, `who`, `peer`, `client`, `transport` `tcp`/`ws`) |
+| `server.info` | | `version`, `protocol`, `uptime`, `boards` (`board`, `backend`; sim boards also `virtual`: true for the server's simulated board, where instances get a simulated instrument), `sessions` (`id`, `who`, `peer`, `client`, `transport` `tcp`/`ws`), `helpers` (`sandboxed`, `runtime` `micropython`/`cpython`, `uploads`: whether helper code from clients is accepted, `allow_unsandboxed`, `api`, `max_source`) |
 
 ### Types
 | op | Parameters | Result |
 |---|---|---|
-| `types.list` | | `types`: `[{type, versions, latest, title, verified, builtin}]` |
-| `types.get` | `type` (or `type@version`), `version`, `format`: `model` (default), `yaml`, `both` | `ref`, `hash`, `model` (includes `roles`, `display`, `restore`) and/or `yaml` |
-| `types.validate` | `yaml` | `valid`, `errors`, `ref`, `exists` |
-| `types.put` | `yaml`, `message` | `ref`, `hash`, `added` (false if identical to the stored version). Different content under an existing version is a `conflict` |
+| `types.list` | | `types`: `[{type, versions, latest, title, verified, builtin, helpers}]` (`helpers`: the latest version has a helper module) |
+| `types.get` | `type` (or `type@version`), `version`, `format`: `model` (default), `yaml`, `both` | `ref`, `hash`, `model` (includes `roles`, `display`, `restore`, and `helpers`: `{hash, functions, slots}` for a type with a helper module) and/or `yaml`; with `yaml` or `both`, `helpers`: the module's source (null if none) |
+| `types.validate` | `yaml`, `helpers` (the helper module's source, if the type has one) | `valid`, `errors`, `ref`, `exists`, `helpers` (`{hash, functions, slots, examples, sandboxed}` or null), `slots`: the helper functions the YAML names, `[{fn, kind, where, fields}]`, given even when it isn't valid |
+| `types.put` | `yaml`, `helpers`, `message` | `ref`, `hash`, `added` (false if identical to the stored version). Different content under an existing version is a `conflict`. The hash covers the YAML and the helper module |
+| `helpers.test` | `source` (a helper module) | Runs its `EXAMPLES` in the server's sandbox: `ok`, `hash`, `api`, `functions`, `slots`, `examples` (`[{i, fn, ok, detail}]`), `sandboxed`, or `ok: false` with `error` (`{type, msg, tb}`) when it doesn't load. `refused` when the server doesn't run helper code from clients. See device-type-format.md, section 20 |
 | `types.history` | `type`, `limit` | `commits`: `[{rev, author, date, message}]` |
 | `docs.list` | | `docs`: `[{path, title}]`, every Markdown file in the server's `docs/` folder (`adding-a-device.md`, `devices/hp-3457a/README.md`, ...) |
 | `docs.get` | `path` (as `docs.list` gives it) | `path`, `text` (the Markdown). `not_found` for anything outside `docs/` |
-| `types.test` | `yaml` (a draft, not stored) or `type` (`type@version`) | `valid`, `errors`; when valid, the simulator test's report: `ok`, `passed`, `failed`, `skipped`, `seconds`, `ref`, `checks`: `[{what, key, ok (true, false, null = skipped), detail, commands}]`. See docs/simulation-and-testing.md |
+| `types.test` | `yaml` (a draft, not stored, with `helpers`) or `type` (`type@version`) | `valid`, `errors`; when valid, the simulator test's report: `ok`, `passed`, `failed`, `skipped`, `seconds`, `ref`, `checks`: `[{what, key, ok (true, false, null = skipped), detail, commands}]`. See docs/simulation-and-testing.md |
 
 ### Instances
 | op | Parameters | Result |
 |---|---|---|
 | `instances.list` | | `instances`: `[{id, name, type, title, address, revision, online, lock, poll_mode}]` |
-| `instances.get` | `instance` | `instance` (the stored document), `summary` |
+| `instances.get` | `instance` | `instance` (the stored document), `summary` (includes `helper_errors`: `{readout key: message}` for readings the type's helper couldn't decode) |
 | `instances.create` | `instance`: `{id, name, type, address: {board, pad, sad}, overrides, safe_state, poll_mode, notes}`, `verify` (default true) | `instance`, `identify` (probe result) |
 | `instances.update` | `instance`, `changes` (fields to replace), `revision` (optional check) | `instance` |
 | `instances.delete` | `instance` | |
@@ -122,5 +125,6 @@ or `base64`, `max_bytes` (default 1 MiB, max 16 MiB).
 | `lock_broken`, `lock_expired` | the former holder | `instance`, `by`, `reason` |
 | `status` | everyone | `instance`, `online`, `error` |
 | `restored` | subscribers | `instance`, `keys`: the settings reapplied after the instrument came back |
+| `helper_error` | subscribers | `instance`, `key`, `error` (null when a reading decodes again), `details` (traceback): the type's fields helper couldn't decode a reading, so the settings read back from it keep their last value |
 | `instance` | everyone | `op` (`created`/`updated`/`deleted`), `id`, `revision` |
 | `type` | everyone | `op` (`added`), `ref` |

@@ -16,6 +16,8 @@
 #     python3 if it is new enough, or PYTHON=/path/to/python3.
 #   - linux-gpib (kernel module, libgpib, udev rules) for real instruments. Without it only the
 #     simulated backend works.
+#   - The helper sandbox, /opt/gpibremote/helper/gpibhelper (deploy/build-helper-runtime.sh), for
+#     device types with helper code. Optional.
 set -eu
 
 ENABLE=1
@@ -24,7 +26,7 @@ for a in "$@"; do
     case $a in
         --no-enable) ENABLE=0 ;;
         --no-start) START=0 ;;
-        -h|--help) sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "unknown option: $a (see --help)" >&2; exit 2 ;;
     esac
 done
@@ -57,6 +59,12 @@ if [ -e /usr/local/lib/libgpib.so.0 ] || [ -e /usr/lib/libgpib.so.0 ] || ldconfi
     say "linux-gpib: found"
 else
     say "WARNING: linux-gpib (libgpib) not found: real instruments won't work, the simulated backend will (docs/pi-setup.md)"
+fi
+
+if [ -x "$BASE/helper/gpibhelper" ]; then
+    say "helper sandbox: $BASE/helper/gpibhelper"
+else
+    say "helper sandbox: not built (deploy/build-helper-runtime.sh): built-in types' helpers run in CPython, and types with helper code from clients are refused"
 fi
 
 HAVE_SYSTEMD=0

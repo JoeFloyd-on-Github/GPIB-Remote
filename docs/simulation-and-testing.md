@@ -37,7 +37,9 @@ receives is tried in this order:
    - `value`, plus `noise` if given;
    - `follows`: a control's value, with `when` an on/off control;
    - `value_on`: another value while the `when` control is on;
-   - `sweep`: a trace, sent as a binary block when the readout has `block`.
+   - `sweep`: a trace, sent as a binary block when the readout has `block`;
+   - `helper`: the type's sim helper builds the answer from the stored settings (status bytes
+     for the current setup, say).
 
    A compound query (`FORM ...;:TRAC? ...;:FORM ...`) is matched as a whole first.
 6. **A control's `get`** answers the stored value: numbers as `+1.23456780E+00`, bools as `1`
@@ -47,7 +49,8 @@ receives is tried in this order:
 8. **Action and `init` commands** are accepted and do nothing.
 9. **A control's `set`:** the command is matched against every `set` template, the longest
    literal text first. `{value}` is read back by kind: numbers parsed, bools by their tokens,
-   enums by their tokens. The value is stored.
+   enums by their tokens; a control with an encode helper by its `inverse`, which must give the
+   value back (a mismatch fails the simulator test). The value is stored.
 10. **Anything else** queues an error (`-113,"Undefined header"`, or `1` for non-SCPI types) and
     is otherwise ignored. A query nobody answers makes the read time out, as on a real bus.
 
@@ -94,6 +97,7 @@ the check and the bench trial are for.
 **What it does:** it builds a private simulated instrument from the type, then drives it
 through the same runtime the server uses for real instruments. In order:
 
+0. **Helpers** (types with a helper module): the module's `EXAMPLES` pass.
 1. **Identify:** sends the probe; the answer must match `identify.match`.
 2. **Every control, on every channel:** picks a test value and sets it.
    - **Test values:** numbers use half the `max` (or the middle of `min`..`max`), rounded to the
@@ -112,8 +116,15 @@ through the same runtime the server uses for real instruments. In order:
   stored type's page.
 - **CLI:** `gpibctl type test FILE` or `gpibctl type test TYPE[@VERSION]`; `-v` lists every
   check and the commands sent. The exit status is 1 if anything failed.
-- **API:** `Bench.test_type(yaml_text_or_ref)`.
-- **Protocol:** `types.test` with `yaml` or `type`.
+- **API:** `Bench.test_type(yaml_text_or_ref, helpers=None)`.
+- **Protocol:** `types.test` with `yaml` (and `helpers`) or `type`.
+- **Helper module alone:** **Run examples** on the wizard's Helpers step or in the editor,
+  `gpibctl helpers test FILE.helpers.py`, or `Bench.test_helpers(source)`.
+
+**With a helper module,** the test runs it as the server would: settings read back through a
+fields helper are checked like any read-back (1.0.0 of the 3455A had to skip them; 1.1.0's helper
+lets the simulator answer `B` for its settings), and a helper that fails or refuses a simulated
+answer fails the check that triggered it.
 
 **The report:** `{valid, errors, ok, passed, failed, skipped, seconds, ref, checks}`, where each
 check is `{what, key, ok, detail, commands}`. `ok` is true, false or null (skipped).
@@ -250,7 +261,13 @@ class AcmeDmm100(unittest.TestCase):
             dev.set("range", 5000)                             # the error queue fails the set
 ```
 
-4. **Validation rules you rely on.** If the type depends on a validation rule, test that a
+4. **Helpers.** A built-in type's helper module is loaded with the type, so steps 1 and 2 run it.
+   Test the helper itself against an independent decoder where one exists:
+   `Hp3455aTest` in `tests/test_helpers.py` compares `hp.3455a` 1.1.0's helper with 1.0.0's case
+   lists over all 1260 settings, and checks that garbled answers are refused. `SandboxTest` runs
+   escape attempts against the real sandbox; it is skipped unless `GPIBREMOTE_HELPER_RUNTIME`
+   names a built runtime (on the Pi, `/opt/gpibremote/helper/gpibhelper`).
+5. **Validation rules you rely on.** If the type depends on a validation rule, test that a
    broken copy is refused. `Phase4Types.bad(raw, message)` does this:
 
 ```python

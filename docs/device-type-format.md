@@ -24,6 +24,7 @@ tests are described in [simulation-and-testing.md](simulation-and-testing.md).
 | [`agilent.e3631a`](../devices/types/agilent.e3631a/1.1.0.yaml) | SCPI, channels selected with a command, roles, safe_off |
 | [`hp.6632a`](../devices/types/hp.6632a/1.4.0.yaml) | Pre-SCPI supply: settings inferred from a status register, decoded status bits, error codes |
 | [`hp.3455a`](../devices/types/hp.3455a/1.0.0.yaml) | Settings that can only be read back as status bytes (`readback`), `restore` |
+| [`hp.3455a` 1.1.0](../devices/types/hp.3455a/1.1.0.yaml) | The same status bytes decoded by a helper module ([`1.1.0.helpers.py`](../devices/types/hp.3455a/1.1.0.helpers.py)), which checks every rule of the layout |
 | [`hp.3456a`](../devices/types/hp.3456a/1.0.0.yaml) | Enum tokens that are codes (`S1F4`), registers |
 | [`hp.3457a`](../devices/types/hp.3457a/1.3.1.yaml) | Numeric enum options, extra-digit `add`, `overload`, the `accuracy` uncertainty readout |
 | [`hp.8714es`](../devices/types/hp.8714es/1.3.0.yaml) | Channels numbered in the commands, binary traces, `complete`/`wait`, `display` |
@@ -50,6 +51,7 @@ tests are described in [simulation-and-testing.md](simulation-and-testing.md).
 17. [Simulation](#17-simulation): `sim`
 18. [What happens on the bus](#18-what-happens-on-the-bus)
 19. [Validator messages](#19-validator-messages)
+20. [Helpers](#20-helpers): Python for what the YAML can't express
 
 ---
 
@@ -121,6 +123,7 @@ The validator accepts only these keys. Anything else is `unknown top-level key`.
 | `display` | no | mapping | 15 |
 | `roles` | no | mapping | 16 |
 | `sim` | no | mapping | 17 |
+| `helpers` | no | `{api: 1, params: {...}}`: the type has a helper module | 20 |
 
 A minimal valid file is just `schema`, `type` and `version`. A useful one has at least an
 `identify` probe and one readout.
@@ -368,6 +371,7 @@ controls:
 | `rereads` | none | List of other controls or readouts (same channel) to read again after this set, because the instrument changes them along with this one. The 8714ES brings back the display format last used for a measurement when the measurement changes. |
 | `restore` | true | With top-level `restore: true`: `false` keeps this control out of the remembered settings (section 14). |
 | `infer`, `readback` | none | The setting is decoded from a status readout (section 11). Not with `get`. |
+| `encode` | none | `{helper, inverse, pattern?, needs?}`: a helper function makes the text sent for `{value}`, for encodings a `format` can't give (section 20). Not with `format` or `values`. |
 
 **How each kind takes values from clients and sends them:**
 
@@ -425,6 +429,7 @@ the terminator are stripped. It applies to a control's `get` and to a readout's 
 | `enum` | option name | As for enum controls above; the item needs `options`. |
 | `list` | list of floats | Comma-separated numbers, e.g. a trace. With `block` (section 10), binary. |
 | `{regex: '...', as: number}` | as `as` | Applies the regular expression first, then parses group 1 (or the whole match if it has no group) with `as` (default `number`, any of the above). |
+| `{helper: fn, needs: [...]}` | what `fn` returns | A helper function turns the answer text into the value (section 20). Not for binary blocks. |
 
 ```yaml
 parse: {regex: 'VOUT\s+(\S+)', as: number}   # "VOUT 5.000 V" gives 5.0
@@ -470,6 +475,7 @@ Every readout has exactly one source:
 | `block` | none | Read the answer as an IEEE 488.2 definite-length binary block (`#<n><length><bytes>`): `float32`, `float64` (big-endian), `float32_swapped`, `float64_swapped` (little-endian). Needs `query` and `parse: list`. Much faster than ASCII for long traces. |
 | `overload` | none | A positive number: readings at or beyond 99% of it (either sign) are an overload, and the readout's value is the text `OVLD`. Charts skip it, and the API's `get_float` gives infinity. Use the instrument's overload value: `1.0e+38` on the 3457A, `9.9e+37` on many SCPI meters. |
 | `add` | none | A second query sent after the first in the same bus operation, whose number is added to the reading (rounded to 10 significant digits). See below. |
+| `fields` | none | `{helper: fn, needs: [...]}`: a helper decodes each reading into named fields, which controls read back and readouts decode with `field:` (sections 11 and 20). Only on a readout with `query` or `read`. |
 
 **Polling:**
 - **Instance settings:** an instance can change a readout's interval (`overrides.poll`, at
@@ -586,6 +592,17 @@ The setting is encoded in a status readout, and decoding it gives the real setti
   shows what the instrument actually took.
 - **Keys:** only `readout`, `byte`, `cases` and `default`.
 - **Example:** the HP 3455A decodes its whole setup from the four bytes its `B` command sends.
+
+**The `field` form:** when the layout needs more than cases (rules to check, values spread over
+several bytes), a helper decodes the readout into named fields (`readouts.X.fields`, section 20),
+and the control names one:
+
+```yaml
+    readback: {readout: setup, field: range}      # also infer: {readout, field} and decode: {readout, field}
+```
+
+A reading the helper refuses leaves every setting read back from it unchanged, and the instrument
+page says why; a garbled answer is never decoded into wrong settings.
 
 Both `infer` and `readback`:
 - need the source readout to exist and to have the same `per_channel` as the control;
@@ -871,6 +888,7 @@ sim:
 | `readouts.<name>.sweep` | A trace: one value per point of this control (a peak shape with noise). With `block` on the readout, it is sent as a binary block. |
 | `readouts.<name>.complex` | With `sweep`: real, imaginary pairs (a spiral). |
 | `readouts.<name>.complex_when` | With `sweep`: pairs only while `{control: [values]}` holds. |
+| `readouts.<name>.helper` | A helper function builds the answer from the simulated settings (section 20), e.g. the status bytes for the current setup. |
 
 [simulation-and-testing.md](simulation-and-testing.md) covers how the simulator works, what it
 doesn't imitate, and how tests change it while they run.
@@ -925,3 +943,122 @@ problem as `path: message`, e.g. `controls.range.set: required`. The most common
 | `menu[2]: unknown item 'Z'` | Menu names must be items of the type. |
 | `roles.meter.functions.dcv: 'VDC' is not an option of function` | Map standard names to real options. |
 | `yaml: ...` | The file isn't valid YAML; the message gives the line and column. |
+| `helpers: ...` | A problem with the helper module or the slots that name it: section 20 lists them. |
+
+## 20. Helpers
+
+Some instruments encode things no YAML key can describe: a mask sent as `#H00FF`, an answer with
+two numbers in an odd layout, status bytes whose rules must all hold before they can be trusted.
+For those a type may come with a **helper module**: a few Python functions, each named on the
+control or readout it serves. Everything else stays YAML. Most types need none.
+
+- **Files:** the module sits beside the YAML as `<version>.helpers.py`
+  (`devices/types/hp.3455a/1.1.0.helpers.py`). It is part of the type version: published
+  versions never change, and the type's hash covers both files.
+- **Adding one:** the web wizard's step 7 (Helpers), the YAML editor's **Add a helper module**, or
+  `gpibctl type push FILE.yaml` (it picks up `FILE.helpers.py`, or `--helpers PATH`).
+- **Where it runs:** on the server, in the **helper sandbox**: a cut-down MicroPython in seccomp
+  strict mode, which can compute and nothing else (no files, network, clock, other programs or
+  the bus). On a server without the sandbox (Windows, or a Pi where
+  `deploy/build-helper-runtime.sh` hasn't been run) built-in types' helpers run in CPython, and
+  helper code from clients is refused unless the server's `helpers.allow_unsandboxed` is set.
+  `helpers.uploads: false` refuses helper code from clients altogether.
+
+### Slots
+
+| Slot | In the YAML | The function | Called |
+|---|---|---|---|
+| encode | `controls.X.encode: {helper: to_hex, inverse: from_hex, pattern: '^#H[0-9A-F]{4}$'}` | `to_hex(value, ctx)` returns the text sent for `{value}`; `from_hex(text, ctx)` returns the value (the simulator and checks use it) | on every set, after kind and limits are checked |
+| parse | `parse: {helper: parse_level}` on a control or readout | `parse_level(text, ctx)` returns the value | on every answer to `get` or `query` |
+| fields | `readouts.X.fields: {helper: decode_setup}` | `decode_setup(reading, ctx)` returns a dict of named fields | on every reading of X; consumers name a field: `readback`/`infer: {readout: X, field: range}`, `decode: {readout: X, field: range_shown}` |
+| sim | `sim.readouts.X: {helper: encode_setup}` | `encode_setup(state, ctx)` returns the simulator's answer text | when the simulator answers X's query |
+
+Each slot may add `needs: [control, ...]`: those controls' current values are passed in
+`ctx["settings"]` (a value not known yet is `None`).
+
+**`ctx`** is plain data: `type` (the type's ref), `params` (`helpers.params` from the YAML, the
+same for every call), `channel` (the channel's attributes and `name`, or `None`) and `settings`.
+For the sim slot `settings` is the simulator's whole state, and the first argument is the same.
+
+### The module
+
+```python
+"""Acme M1: the mask is sent in hex, the status is two letters (manual section 4.2)."""
+
+HELPER_API = 1
+
+def to_hex(value, ctx):
+    if value != int(value):
+        raise HelperError("the mask is a whole number")
+    return "#H%04X" % int(value)
+
+def from_hex(token, ctx):
+    if not token.startswith("#H"):
+        raise HelperError("not a #H token: %r" % token)
+    return int(token[2:], 16)
+
+def status_fields(text, ctx):
+    if len(text) != 2 or text[0] not in "AB" or text[1] not in "01":
+        raise HelperError("bad status %r" % text)
+    return {"mode": text[0], "busy": text[1] == "1"}
+
+SLOTS = {"to_hex": ("encode", None), "from_hex": ("inverse", None),
+         "status_fields": ("fields", ["mode", "busy"])}
+
+EXAMPLES = [
+    ("to_hex", 255, "#H00FF"),
+    ("from_hex", "#H00FF", 255),
+    ("status_fields", "B1", {"mode": "B", "busy": True}),
+    ("status_fields", "C1", HelperError),          # garbled: must be refused
+]
+```
+
+| Name | Required | Meaning |
+|---|---|---|
+| `HELPER_API` | yes | `1`. |
+| `SLOTS` | yes | `{function: (slot, fields)}`: the slot is `encode`, `inverse`, `parse`, `fields` or `sim`; `fields` lists a fields helper's field names (else `None`). The validator checks the YAML against it. |
+| `EXAMPLES` | yes, at least one per function | `(function, input, expected)` or `(..., ctx)`. `expected` may be `HelperError` for input that must be refused. They run when the type is validated, tested, saved and loaded; a failing example refuses the type. Numbers compare to 1e-9. |
+| `HelperError` | (provided) | Raise it with a message for input the function refuses. The message reaches the user: the set is refused (`rejected`), or the reading is a `bad_response`. Any other exception is a `helper_error`, with the traceback for the type's author. |
+
+The web wizard's **Insert stubs** (and the YAML editor's) writes a function, `SLOTS` entry and
+empty `EXAMPLES` for each slot the type names. **Run examples** runs them on the server
+(`gpibctl helpers test FILE.helpers.py` from the CLI). `print` works: up to 50 lines per call are
+returned with the result, for debugging.
+
+### The language
+
+MicroPython (Python 3 syntax) with only these modules: `json`, `re`, `struct`, `math`, `cmath`,
+`binascii`, `collections`, `array`, `io`, `gc` and `micropython`. Write plain functions with no
+imports from the server, so the module runs the same in the sandbox and in CPython. MicroPython
+differs from CPython in details (its regular expressions are basic: no lookbehind and no named
+groups), so check the module with **Run examples**, which uses the server's own runtime.
+
+### Limits
+
+| Limit | Value |
+|---|---|
+| Module size | 64 KB |
+| Time per call | 200 ms (`helpers.call_timeout`); a worker that misses it is restarted |
+| Memory | 512 KB heap per worker (`helpers.heap`) |
+| Result | 4 KB of JSON; an encoded command at most 256 printable ASCII characters, without the instrument's terminators, and matching `pattern` if one is given |
+| Failures | after 5 in a minute (timeouts, crashes) the module is disabled until the type is reloaded |
+
+Results are checked like any answer: a value from a parse or fields helper must still suit the
+consumer's kind and options. A helper never sees the bus, other types or instances, or settings
+it didn't list in `needs`.
+
+### Validator messages
+
+| Message | Fix |
+|---|---|
+| `helpers: the type needs its helper module (1.1.0.helpers.py)` | Give the module (the wizard's Helpers step, `--helpers`, or the file beside the YAML). |
+| `X: names a helper function, but the type has no helpers: section` | Add `helpers: {api: 1}`. |
+| `helpers: no slot names a helper function` | Name the functions on the controls and readouts, or remove `helpers:`. |
+| `X: the helper module has no function 'f'` | Write it (Insert stubs), or fix the name. |
+| `X: 'f' isn't in the module's SLOTS` / `SLOTS says 'f' is a parse helper, not fields` | Make `SLOTS` match how the YAML uses the function. |
+| `X: 'range' isn't one of decode_setup's fields (...)` | Use a field the fields helper lists in `SLOTS`. |
+| `helpers: EXAMPLES has none for f` | Add at least one example per function. |
+| `helpers: EXAMPLES[3] fails: f('x') gave 1; expected 2` | Fix the function or the example. |
+| `helpers: the module doesn't load: SyntaxError: ...` | The message gives the line. |
+| `helpers: this server has no helper sandbox ...` / `... doesn't accept helper code` | See "Where it runs" above. |
+| `controls.X.format: not with encode` | The helper makes the token: remove `format` or `values`. |

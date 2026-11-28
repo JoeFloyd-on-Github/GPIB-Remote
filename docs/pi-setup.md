@@ -68,6 +68,18 @@ copy `gpibremote-<version>.run` over and `sudo sh gpibremote-<version>.run`. Bot
 boot and restart the service unless given `--no-enable` / `--no-start`. Steps 1-10 (linux-gpib,
 Python) are still done by hand once; the installer checks for them.
 
+**Helper sandbox** (optional, for device types with helper code: device-type-format.md,
+section 20): as the pi user, `~/GPIB-Remote/deploy/build-helper-runtime.sh` clones MicroPython
+v1.29.0 (or give it a release tarball copied from the PC), builds the `gpibhelper` variant with
+the venv's Python for the build scripts, checks that seccomp strict mode switches on and that a
+file open is killed, and installs `/opt/gpibremote/helper/gpibhelper` (sudo for that step only).
+Then `sudo systemctl restart gpibremote`; the log says `device helpers: sandboxed`. `install.sh`
+reports whether it is there, and the uninstaller keeps it. The Pi's kernel (4.1) has seccomp
+strict mode but not seccomp filters or user namespaces, which is why the sandbox is strict mode.
+To run the sandbox tests on the Pi:
+`GPIBREMOTE_HELPER_RUNTIME=/opt/gpibremote/helper/gpibhelper python -m unittest test_helpers`
+from `tests/` (PYTHONPATH as in docs/simulation-and-testing.md).
+
 The service has no GitHub access (no keys, no remote). Device data in `/var/lib/gpibremote/data`
 is saved to the repo's `device-data` branch from a PC with `scripts/save_device_data.py`.
 

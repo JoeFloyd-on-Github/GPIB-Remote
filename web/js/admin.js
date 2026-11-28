@@ -4,6 +4,7 @@
 import { h, clear, toast, errText, age, clock, download, rangeText, bounds } from "./util.js";
 import { reportView, docRef } from "./docs.js";
 import { DRAFT } from "./wizard.js";
+import { HELPERS_DRAFT, helperPanel, helperReport } from "./helpercode.js";
 
 // Add an instrument simulated from a type on the server's simulated board, and open it.
 export async function simulateType(app, ref) {
@@ -225,6 +226,7 @@ export class TypesView {
             h("td", null, t.latest),
             h("td", null, t.versions.join(", ")),
             h("td", null, t.builtin ? h("span", { class: "badge" }, "built-in") : h("span", { class: "badge" }, "added"),
+              t.helpers ? h("span", { class: "badge", title: "comes with a helper module (Python)" }, "helpers") : "",
               t.verified ? "" : h("span", { class: "badge warn" }, "unverified"))))))));
     } catch (e) {
       clear(this.el).appendChild(h("div", { class: "card error" }, h("p", null, errText(e))));
@@ -259,7 +261,8 @@ export class TypesView {
           h("button", { title: "Add an instrument simulated from this type, and open its page",
             onclick: () => simulateType(this.app, m.ref).catch((e) => toast(errText(e), "error")) }, "Simulate instrument"),
           h("a", { class: "button", href: "#/types/new?from=" + encodeURIComponent(m.ref) }, "Edit as new version…"),
-          h("button", { onclick: () => download(m.type + "-" + m.version + ".yaml", r.yaml) }, "Download YAML")),
+          h("button", { onclick: () => download(m.type + "-" + m.version + ".yaml", r.yaml) }, "Download YAML"),
+          r.helpers != null ? h("button", { onclick: () => download(m.type + "-" + m.version + ".helpers.py", r.helpers) }, "Download helpers") : ""),
         h("p", { class: "muted" }, m.ref, " · ", m.manufacturer || "", " ", m.model || "", " · ",
           m.builtin ? "built-in" : "added", " · ", m.verified ? "verified on an instrument" : "not verified on an instrument"),
         m.description ? h("p", null, m.description.trim()) : "",
@@ -267,6 +270,10 @@ export class TypesView {
         table("Controls", "controls"), table("Readouts", "readouts"), table("Actions", "actions")),
       this.reportBox = h("div"),
       h("div", { class: "card" }, h("h2", null, "YAML"), h("pre", { class: "yaml" }, r.yaml)),
+      r.helpers != null ? h("div", { class: "card" }, h("h2", null, "Helper module"),
+        h("p", { class: "muted small" }, (m.helpers && m.helpers.hash ? m.helpers.hash + " · " : ""),
+          "functions run by the server for the slots named in the YAML (", docRef("device-type-format.md", "Helpers", "20-helpers"), ")"),
+        h("pre", { class: "yaml" }, r.helpers)) : "",
       h("div", { class: "card" }, h("h2", null, "History"), historyList(hist)));
   }
 
@@ -288,18 +295,50 @@ export class TypesView {
 
   async renderEditor() {
     const q = new URLSearchParams(location.hash.split("?")[1] || "");
-    let draft = null;
-    try { draft = q.get("draft") ? sessionStorage.getItem(DRAFT) : null; } catch { /* */ }
-    const r = draft ? { yaml: draft, ref: "the wizard's draft" }
+    let draft = null, draftHelpers = null;
+    try {
+      draft = q.get("draft") ? sessionStorage.getItem(DRAFT) : null;
+      draftHelpers = draft ? sessionStorage.getItem(HELPERS_DRAFT) : null;
+    } catch { /* */ }
+    const r = draft ? { yaml: draft, helpers: draftHelpers, ref: "the wizard's draft" }
       : await this.app.client.request("types.get", { type: q.get("from") || "generic.scpi", format: "yaml" });
     const text = h("textarea", { class: "yaml-edit mono", spellcheck: "false", rows: 30 }, r.yaml);
+    // the helper module: on when the type has one, or when the user adds one
+    let helpers = r.helpers == null ? null : r.helpers;
+    const helperBox = h("div");
+    const showHelpers = () => {
+      clear(helperBox);
+      if (helpers == null) {
+        helperBox.append(h("div", { class: "btns" }, h("button", { type: "button", title: "Add a Python helper module to this type, for what the YAML can't express",
+          onclick: () => { helpers = ""; showHelpers(); } }, "Add a helper module"),
+          h("span", { class: "muted small" }, "Only for what the YAML can't express: see ", docRef("device-type-format.md", "Helpers", "20-helpers"), ".")));
+        return;
+      }
+      helperBox.append(h("h3", null, "Helper module"),
+        helperPanel(this.app.client, {
+          get: () => helpers, set: (v) => { helpers = v; },
+          uses: () => uses(), name: () => ((text.value.match(/^type:\s*(\S+)/m) || [])[1] || "type") + "-" + ((text.value.match(/^version:\s*'?([\d.]+)/m) || [])[1] || "") }),
+        h("div", { class: "btns" }, h("button", { type: "button", class: "small", onclick: () => {
+          if (helpers.trim() && !window.confirm("Remove the helper module from this version?")) return;
+          helpers = null; showHelpers();
+        } }, "Remove the helper module")));
+    };
+    // Insert stubs needs the slots the YAML names: the last validation gives them
+    let lastSlots = null;
+    const uses = () => {
+      if (lastSlots) return lastSlots;
+      toast("Validate first, so the editor knows which functions the YAML names", "error");
+      return [];
+    };
     const msgs = h("div", { class: "msgs" });
     const message = h("input", { type: "text", placeholder: "what changed (saved in the history)", class: "wide" });
     const validate = async () => {
       try {
-        const v = await this.app.client.request("types.validate", { yaml: text.value });
+        const v = await this.app.client.request("types.validate", { yaml: text.value, helpers: helpers == null ? undefined : helpers });
+        lastSlots = v.slots || null;
         clear(msgs).append(v.valid
-          ? h("p", { class: "ok" }, "Valid: " + v.ref + (v.exists ? " — this version already exists; change `version:` to save a new one" : " — ready to save"))
+          ? h("div", null, h("p", { class: "ok" }, "Valid: " + v.ref + (v.exists ? " — this version already exists; change `version:` to save a new one" : " — ready to save")),
+            helperReport(v.helpers))
           : h("div", { class: "error" }, h("p", null, "Not valid:"), h("ul", null, v.errors.map((e) => h("li", null, e)))));
         return v;
       } catch (e) { toast(errText(e), "error"); return null; }
@@ -308,7 +347,8 @@ export class TypesView {
       const v = await validate();
       if (!v || !v.valid) return;
       try {
-        const p = await this.app.client.request("types.put", { yaml: text.value, message: message.value.trim() || undefined });
+        const p = await this.app.client.request("types.put", { yaml: text.value, helpers: helpers == null ? undefined : helpers,
+          message: message.value.trim() || undefined });
         toast(p.added ? "Saved " + p.ref : p.ref + " is unchanged", "ok");
         this.app.forgetModels();
         location.hash = "#/types/" + encodeURIComponent(p.ref);
@@ -318,7 +358,7 @@ export class TypesView {
     };
     const test = async (e) => {
       const v = await validate();
-      if (v && v.valid) await this.runTest(e.target, { yaml: text.value });
+      if (v && v.valid) await this.runTest(e.target, { yaml: text.value, helpers: helpers == null ? undefined : helpers });
     };
     this.reportBox = h("div");
     clear(this.el).append(h("div", { class: "card" },
@@ -328,12 +368,13 @@ export class TypesView {
         draft ? "" : ["For a new instrument the ", h("a", { href: "#/types/wizard" }, "wizard"), " asks for each part in turn. "],
         "Every key is described in ", docRef("device-type-format.md", "Device type format"), "; the steps from manual to bench are in ",
         docRef("adding-a-device.md", "Adding a device"), ". Test in simulator runs the draft without saving it."),
-      text, msgs,
+      text, helperBox, msgs,
       h("div", { class: "btns" }, message,
         h("button", { onclick: validate }, "Validate"),
         h("button", { onclick: test, title: "Validate, then run the draft against a simulated instrument (nothing is saved)" }, "Test in simulator"),
         h("button", { class: "primary", onclick: save }, "Save"),
         h("a", { class: "button", href: "#/types" }, "Cancel"))), this.reportBox);
+    showHelpers();
   }
 }
 

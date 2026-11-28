@@ -84,6 +84,10 @@ export class InstrumentView {
     } else if (ev.event === "status") {
       this.summary.online = ev.online;
       this.renderStatus(ev.error);
+    } else if (ev.event === "helper_error") {
+      const errs = this.summary.helper_errors || (this.summary.helper_errors = {});
+      if (ev.error) errs[ev.key] = ev.error; else delete errs[ev.key];
+      this.renderHelperErrors();
     } else if (ev.event === "instance" && ev.op === "updated") {
       this.load();
     } else if (ev.event === "instance" && ev.op === "deleted") {
@@ -227,7 +231,8 @@ export class InstrumentView {
     const win = h("select", { onchange: () => { for (const c of this.charts.values()) c.setWindow(+win.value); this.app.prefs.window = +win.value; } },
       WINDOWS.map(([v, l]) => h("option", { value: v, selected: v === (this.app.prefs.window || 300) }, l)));
     this.checkBox = h("div");
-    clear(this.el).append(head, this.lockEl, this.checkBox,
+    this.helperEl = h("div");
+    clear(this.el).append(head, this.lockEl, this.helperEl, this.checkBox,
       m.description ? h("p", { class: "muted desc" }, m.description.trim()) : "",
       this.vna ? this.vna.el : "",
       cards,
@@ -237,6 +242,7 @@ export class InstrumentView {
         h("p", { class: "muted small" }, "Readouts are polled while someone is watching. Tick “chart” on a reading to add or remove it."),
         this.chartBox));
     this.renderStatus();
+    this.renderHelperErrors();
     this.renderLock();
     for (const key of this.app.chartKeys(this.id, this.chartable())) this.chartOn(key);
     this.applyLock();
@@ -311,6 +317,18 @@ export class InstrumentView {
     this.statusEl.className = "pill " + (on === false ? "bad" : on ? "good" : "");
     this.statusEl.textContent = on === false ? "not responding" : on ? "online" : "not contacted";
     this.statusEl.title = error || "";
+  }
+
+  // Readings the type's helper couldn't decode: the settings read back from them are left as they were.
+  renderHelperErrors() {
+    if (!this.helperEl) return;
+    const errs = Object.entries(this.summary.helper_errors || {});
+    clear(this.helperEl);
+    if (!errs.length) return;
+    this.helperEl.append(h("div", { class: "card wproblems" },
+      h("p", null, h("strong", null, "The type's helper couldn't decode " + (errs.length === 1 ? "a reading" : errs.length + " readings")),
+        " — the settings read back from it keep their last value until a reading decodes:"),
+      h("ul", null, errs.map(([k, msg]) => h("li", null, h("span", { class: "mono" }, k), ": ", msg)))));
   }
 
   renderLock() {

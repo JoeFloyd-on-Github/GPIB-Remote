@@ -102,7 +102,8 @@ def cmd_ls(ctx, a):
 
 def cmd_types(ctx, a):
     rows = [[t["type"], ", ".join(t["versions"]), "yes" if t["verified"] else "no",
-             "built-in" if t["builtin"] else "added", t["title"]] for t in ctx.bench.types()]
+             ("built-in" if t["builtin"] else "added") + (" +helpers" if t.get("helpers") else ""), t["title"]]
+            for t in ctx.bench.types()]
     ctx.say(fmt.table(rows, ["TYPE", "VERSIONS", "VERIFIED", "SOURCE", "TITLE"]))
 
 
@@ -143,7 +144,8 @@ def cmd_type_show(ctx, a):
             how = (how + "; " if how else "") + "plus " + d["add"]["query"]
         if d.get("overload"):
             how = (how + "; " if how else "") + "OVLD at %g" % d["overload"]
-        kind = d.get("unit", "") or ({"list": "list", "bool": "bool", "text": "text"}.get(d.get("parse"), ""))
+        kind = d.get("unit", "") or ({"list": "list", "bool": "bool", "text": "text"}.get(d["parse"], "") if isinstance(d.get("parse"), str)
+                                       else "helper" if "helper" in (d.get("parse") or {}) else "")
         rows.append(["readout", ("<ch>." if d.get("per_channel") else "") + name, kind,
                      ("poll %s" % d["poll"]) if d.get("poll") else "", how, d.get("label", "")])
     for name, d in m["actions"].items():
@@ -154,16 +156,30 @@ def cmd_type_show(ctx, a):
         ctx.say("settings sent through the server are reapplied when the instrument comes back (restore)")
     if m.get("display"):
         ctx.say("display: %s (drawn by the web client; `get --full` prints traces)" % m["display"].get("kind"))
+    if m.get("helpers"):
+        h = m["helpers"]
+        ctx.say("helpers %s: %s" % (h["hash"], ", ".join(
+            "%s (%s)" % (fn, (h.get("slots") or {}).get(fn, ["?"])[0]) for fn in h.get("functions") or ())))
 
 
 def cmd_type_yaml(ctx, a):
     text = ctx.bench.type_yaml(a.type)
+    helpers = ctx.bench.type_helpers(a.type) if a.helpers else None
     if a.output:
         with open(a.output, "w", encoding="utf-8", newline="\n") as fh:
             fh.write(text)
         ctx.say("saved %s" % a.output)
+        if helpers:
+            hp = _helpers_path(a.output)
+            with open(hp, "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(helpers)
+            ctx.say("saved %s" % hp)
+        elif a.helpers:
+            ctx.say("(the type has no helper module)")
     else:
         ctx.out.write(text)
+        if helpers:
+            ctx.out.write("\n# ---- helper module (save as <version>.helpers.py) ----\n" + helpers)
 
 
 def _read_file(path):
@@ -171,10 +187,38 @@ def _read_file(path):
         return fh.read()
 
 
+def _helpers_path(yaml_path):
+    """1.1.0.yaml -> 1.1.0.helpers.py: where a type file's helper module is kept."""
+    import os
+    base = yaml_path[:-5] if yaml_path.endswith(".yaml") else os.path.splitext(yaml_path)[0]
+    return base + ".helpers.py"
+
+
+def _type_files(ctx, path, helpers_arg=None):
+    """A type file and its helper module (--helpers, or FILE.helpers.py next to it, if present)."""
+    import os
+    text = _read_file(path)
+    hp = helpers_arg or _helpers_path(path)
+    if helpers_arg or os.path.exists(hp):
+        ctx.say("with helper module %s" % hp)
+        return text, _read_file(hp)
+    return text, None
+
+
+def _say_helpers(ctx, h):
+    if h:
+        bad = [x for x in h.get("examples") or () if not x.get("ok")]
+        ctx.say("helpers %s: %s; %d examples%s; %s" % (
+            h.get("hash", ""), ", ".join(h.get("functions") or ()), len(h.get("examples") or ()),
+            " (%d FAIL)" % len(bad) if bad else " pass", "sandboxed" if h.get("sandboxed") else "NOT sandboxed"))
+
+
 def cmd_type_validate(ctx, a):
-    r = ctx.bench.validate_type(_read_file(a.file))
+    text, helpers = _type_files(ctx, a.file, a.helpers)
+    r = ctx.bench.validate_type(text, helpers)
     if r["valid"]:
         ctx.say("valid: %s%s" % (r["ref"], " (this version already exists on the server)" if r["exists"] else ""))
+        _say_helpers(ctx, r.get("helpers"))
     else:
         ctx.say("invalid:")
         for e in r["errors"]:
@@ -183,8 +227,29 @@ def cmd_type_validate(ctx, a):
 
 
 def cmd_type_push(ctx, a):
-    r = ctx.bench.push_type(_read_file(a.file), a.message)
+    text, helpers = _type_files(ctx, a.file, a.helpers)
+    r = ctx.bench.push_type(text, a.message, helpers)
     ctx.say("%s %s" % ("added" if r["added"] else "unchanged (identical version already stored):", r["ref"]))
+
+
+def cmd_helpers_test(ctx, a):
+    r = ctx.bench.test_helpers(_read_file(a.file))
+    if r.get("error"):
+        err = r["error"]
+        ctx.say("the module doesn't load: %s: %s" % (err.get("type"), err.get("msg")))
+        if err.get("tb"):
+            ctx.say(err["tb"].rstrip())
+        return 1
+    ctx.say("HELPER_API %s; functions: %s; %s" % (r.get("api"), ", ".join(r.get("functions") or ()),
+                                                   "sandboxed" if r.get("sandboxed") else "NOT sandboxed"))
+    for fn, slot in sorted((r.get("slots") or {}).items()) if isinstance(r.get("slots"), dict) else ():
+        ctx.say("  slot %-8s %s%s" % (slot[0], fn, "  fields: " + ", ".join(slot[1]) if slot[0] == "fields" and slot[1] else ""))
+    for x in r.get("examples") or ():
+        ctx.say("%s EXAMPLES[%d] %s%s" % ("ok  " if x["ok"] else "FAIL", x["i"], x.get("fn"),
+                                          ": " + x["detail"] if x.get("detail") else ""))
+    n = len(r.get("examples") or ())
+    ctx.say("%d of %d examples pass" % (sum(1 for x in r.get("examples") or () if x["ok"]), n))
+    return 0 if r.get("ok") and n else 1
 
 
 def print_report(ctx, r, verbose=False):
@@ -210,8 +275,11 @@ def print_report(ctx, r, verbose=False):
 
 def cmd_type_test(ctx, a):
     import os
-    src = _read_file(a.source) if os.path.exists(a.source) else a.source
-    return print_report(ctx, ctx.bench.test_type(src), a.verbose)
+    if os.path.exists(a.source):
+        src, helpers = _type_files(ctx, a.source, a.helpers)
+    else:
+        src, helpers = a.source, None
+    return print_report(ctx, ctx.bench.test_type(src, helpers), a.verbose)
 
 
 def cmd_check(ctx, a):
@@ -518,6 +586,11 @@ def show_state(ctx, iid, keys=None):
         rows.append([key, fmt.value(e["value"], d, e["source"]),
                      "setting" if section == "controls" else "reading", fmt.age(e["t"]), d.get("label", "")])
     ctx.say(fmt.table(rows, ["KEY", "VALUE", "", "UPDATED", "LABEL"]))
+    errs = s.get("helper_errors") or {}
+    if errs:
+        ctx.say("The type's helper couldn't decode these readings; settings read back from them keep their last value:")
+        for key, msg in sorted(errs.items()):
+            ctx.say("  %s: %s" % (key, msg))
 
 
 def cmd_state(ctx, a):
@@ -796,22 +869,35 @@ def build_parser(prog="gpibctl", with_connection=True):
     t = tsub.add_parser("yaml", help="print or save a type's YAML file")
     t.add_argument("type")
     t.add_argument("-o", "--output")
+    t.add_argument("--helpers", action="store_true",
+                   help="also its helper module (with -o: saved as <file>.helpers.py beside it)")
     t.set_defaults(fn=cmd_type_yaml)
+    hhelp = "its helper module (default: FILE.helpers.py beside it, if there is one)"
     t = tsub.add_parser("validate", help="check a type file without storing it")
     t.add_argument("file")
+    t.add_argument("--helpers", metavar="PY", help=hhelp)
     t.set_defaults(fn=cmd_type_validate)
     t = tsub.add_parser("test", help="run a type (a file or a stored type) against a simulated instrument")
     t.add_argument("source", metavar="FILE|TYPE")
+    t.add_argument("--helpers", metavar="PY", help=hhelp)
     t.add_argument("-v", "--verbose", action="store_true", help="list every check and the commands sent")
     t.set_defaults(fn=cmd_type_test)
     t = tsub.add_parser("push", help="store a new type (or new version) on the server")
     t.add_argument("file")
+    t.add_argument("--helpers", metavar="PY", help=hhelp)
     t.add_argument("-m", "--message")
     t.set_defaults(fn=cmd_type_push)
     t = tsub.add_parser("history", help="change history of a type")
     t.add_argument("type", nargs="?")
     t.add_argument("--limit", type=int, default=30)
     t.set_defaults(fn=lambda ctx, a: cmd_history(ctx, ctx.bench.type_history(a.type, a.limit)))
+
+    sp = add("helpers", None, "device helper modules: test (run a module's examples in the server's sandbox)")
+    hsub = sp.add_subparsers(dest="sub", metavar="SUBCOMMAND", parser_class=Parser)
+    hsub.required = True
+    t = hsub.add_parser("test", help="run a helper module's EXAMPLES in the server's sandbox")
+    t.add_argument("file", metavar="FILE.helpers.py")
+    t.set_defaults(fn=cmd_helpers_test)
 
     sp = add("inst", None, "instances: show, create, update, delete, identify, history")
     isub = sp.add_subparsers(dest="sub", metavar="SUBCOMMAND", parser_class=Parser)

@@ -42,6 +42,10 @@ def content_hash(text):
     return "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
 
 
+HELPER_SEPARATOR = "\n\0helpers\0\n"     # between the YAML and the helper source in the type's hash
+MAX_ENCODED = 256                       # longest token a helper may encode a setting as
+
+
 def parse_seconds(v, default=None):
     """Accept 2, 2.5, '2s', '500ms', '1min'."""
     if v is None:
@@ -59,17 +63,26 @@ def parse_seconds(v, default=None):
 
 # ---------------------------------------------------------------------------------------------
 class DeviceType:
-    """A validated device type. `raw` is the parsed YAML; `text` the original file contents."""
+    """A validated device type. `raw` is the parsed YAML; `text` the original file contents;
+    `helper_source` its helper module's source, if it has one (docs/design-device-helpers.md)."""
 
-    def __init__(self, text, builtin=False):
+    def __init__(self, text, builtin=False, helpers=None):
         self.text = text
-        self.hash = content_hash(text)
+        helpers = helpers or None
+        self.helper_source = helpers
+        self.hash = content_hash(text if helpers is None else text + HELPER_SEPARATOR + helpers)
         self.builtin = builtin
         try:
             raw = yaml.safe_load(text)
         except yaml.YAMLError as exc:
             raise TypeError_(["yaml: %s" % exc])
         errors = validate(raw)
+        if errors:
+            raise TypeError_(errors)
+        self.helpers = None         # the helpers.Module
+        self.helper_info = None     # what the module declares (functions, slots, examples)
+        self.helper_params = {}
+        errors = self._load_helpers(raw, helpers, builtin)
         if errors:
             raise TypeError_(errors)
         self.raw = raw
@@ -116,6 +129,114 @@ class DeviceType:
         self.restore = bool(raw.get("restore", False))
         self.display = raw.get("display") or None
         self.init = list(raw.get("init") or [])
+
+    # -- helpers (docs/design-device-helpers.md) -------------------------------
+    def _load_helpers(self, raw, source, builtin):
+        """Check the helper module against the YAML: run it (in the sandbox) to see what it
+        declares, and its examples. Returns a list of problems."""
+        if "helpers" not in raw:
+            return ["helpers: a helper module was given, but the type has no helpers: section"] if source else []
+        if not source:
+            return ["helpers: the type needs its helper module (%s.helpers.py)" % raw.get("version")]
+        from . import helpers as H
+        if len(source.encode("utf-8")) > H.MAX_SOURCE:
+            return ["helpers: the module is over %d KB" % (H.MAX_SOURCE // 1024)]
+        host = H.host()
+        why = host.refusal(builtin)
+        if why:
+            return ["helpers: %s" % why]
+        mod = host.module(source)
+        try:
+            info = mod.inspect()
+        except H.HelperFailure as exc:
+            return ["helpers: %s" % exc]
+        if "error" in info:
+            err = info["error"]
+            return ["helpers: the module doesn't load: %s: %s" % (err.get("type"), err.get("msg"))
+                    + _tb_line(err.get("tb"))]
+        e = check_helper_module(raw, info)
+        if not e:
+            self.helpers, self.helper_info = mod, info
+            self.helper_params = dict((raw["helpers"] or {}).get("params") or {})
+        return e
+
+    def helper_ctx(self, spec, channel=None, setting=None):
+        """The `ctx` a helper function gets: plain data, nothing it can call back with."""
+        ctx = {"type": getattr(self, "ref", None), "params": self.helper_params, "channel": None, "settings": {}}
+        if channel is not None:
+            ctx["channel"] = dict(self.channels.get(channel) or {}, name=channel)
+        for name in (spec.get("needs") or ()):
+            ctx["settings"][name] = setting(name) if setting else None
+        return ctx
+
+    def call_helper(self, fn, arg, ctx):
+        """Call one of the type's helper functions (HelperFailure on failure)."""
+        return self.helpers.call(fn, arg, ctx)
+
+    def fields_value(self, rname, reading, channel=None, setting=None):
+        """readouts.X.fields: the named values a helper decodes from a reading (a dict).
+        Raises HelperFailure (code bad_response for the helper's own HelperError)."""
+        from .helpers import HelperFailure
+        spec = self.readouts[rname]["fields"]
+        try:
+            out = self.call_helper(spec["helper"], reading, self.helper_ctx(spec, channel, setting))
+        except HelperFailure as exc:
+            if exc.code == "helper":
+                raise HelperFailure("bad_response", "%s: %s" % (rname, exc))
+            raise
+        if not isinstance(out, dict) or not all(isinstance(k, str) for k in out):
+            raise HelperFailure("helper_error", "%s returned %s, not a mapping of field names to values"
+                                % (spec["helper"], type(out).__name__))
+        return out
+
+    def sim_answer(self, rname, state, channel=None):
+        """sim.readouts.X: {helper}: the simulator's answer for its settings (state: {control: value})."""
+        spec = (self.raw.get("sim") or {}).get("readouts", {}).get(rname) or {}
+        ctx = self.helper_ctx(spec, channel)
+        ctx["settings"] = dict(state)
+        out = self.call_helper(spec["helper"], state, ctx)
+        if not isinstance(out, str):
+            from .helpers import HelperFailure
+            raise HelperFailure("helper_error", "%s returned %s, not text" % (spec["helper"], type(out).__name__))
+        return out
+
+    def _encode(self, d, value, channel, setting):
+        """controls.X.encode: the helper's token for a value, checked before it can reach the bus."""
+        from .helpers import HelperFailure
+        spec = d["encode"]
+        try:
+            tok = self.call_helper(spec["helper"], value, self.helper_ctx(spec, channel, setting))
+        except HelperFailure as exc:
+            if exc.code == "helper":
+                raise ValueRejected(str(exc))
+            raise
+        if not isinstance(tok, str):
+            raise ValueRejected("%s returned %s, not text" % (spec["helper"], type(tok).__name__))
+        bad = [c for c in tok if not " " <= c <= "~"]
+        if bad:
+            raise ValueRejected("%s returned %r, which has a character that isn't printable ASCII (%r)"
+                                % (spec["helper"], tok[:40], bad[0]))
+        for term in (self.write_termination, self.eos):
+            if term and any(c in tok for c in term):
+                raise ValueRejected("%s returned %r, which has the instrument's terminator in it"
+                                    % (spec["helper"], tok[:40]))
+        if len(tok) > MAX_ENCODED:
+            raise ValueRejected("%s returned %d characters (at most %d)" % (spec["helper"], len(tok), MAX_ENCODED))
+        if spec.get("pattern") and not re.fullmatch(spec["pattern"], tok):
+            raise ValueRejected("%s returned %r, which doesn't match %r" % (spec["helper"], tok, spec["pattern"]))
+        return tok
+
+    def decode_token(self, d, token, channel=None, setting=None):
+        """controls.X.encode.inverse: the value a token stands for (the simulator uses it)."""
+        from .helpers import HelperFailure
+        spec = d["encode"]
+        try:
+            v = self.call_helper(spec["inverse"], token, self.helper_ctx(spec, channel, setting))
+        except HelperFailure as exc:
+            if exc.code == "helper":
+                raise ValueRejected(str(exc))
+            raise
+        return self.coerce(d, v, channel)
 
     # -- keys ---------------------------------------------------------------
     def split_key(self, key):
@@ -188,27 +309,41 @@ class DeviceType:
             return d["infer"], "inferred"
         return None, None
 
-    def status_value(self, cname, reading):
+    def status_value(self, cname, reading, fields=None):
         """Decode a control's value from its status readout's value (None if it can't be told).
 
         Each case tests one byte of a text readout (`byte`, counted from 1) or the integer value:
         `equals` the whole value, `set` bits all 1, `clear` bits all 0, `any` at least one bit 1.
-        The first case that matches gives the value; otherwise `default`."""
+        The first case that matches gives the value; otherwise `default`. With `field`, the value
+        is that field of the readout's helper `fields` (passed in, worked out once per reading)."""
         spec, _ = self.status_spec(cname)
         d = self.controls[cname]
+        if "field" in spec:
+            v = None if fields is None else fields.get(spec["field"])
+            return None if v is None else self.coerce(d, v)
         cases = spec.get("cases")
         if cases is None:   # infer: {readout, any_bits} (on while any of those bits is set)
             spec = {"cases": [{"any": spec["any_bits"], "value": True}], "default": False}
         found, value = _match_cases(spec, reading)
         return None if not found else self.coerce(d, value)
 
-    def decode_value(self, rname, reading, setting=None):
+    def decode_value(self, rname, reading, setting=None, fields=None):
         """A decoded readout's value (readouts.X.decode or .accuracy) from its source readout's value.
-        setting(control name) -> that control's state entry {value, t, source} or None."""
+        setting(control name) -> that control's state entry {value, t, source} or None. fields:
+        the source readout's helper fields, for a decode with `field`."""
         d = self.readouts[rname]
         if "accuracy" in d:
             return self.accuracy_value(rname, reading, setting or (lambda name: None))
         spec = d["decode"]
+        if "field" in spec:
+            v = None if fields is None else fields.get(spec["field"])
+            if v is None:
+                return None
+            if d.get("parse") == "bool":
+                return self.coerce({"kind": "bool"}, v)
+            if d.get("parse") == "number":
+                return self.coerce({"kind": "number"}, v)
+            return str(v)
         if "bits" in spec:     # the names of the bits that are set, e.g. "CV, NORM"
             if isinstance(reading, bool) or not isinstance(reading, int):
                 return None
@@ -349,8 +484,11 @@ class DeviceType:
             raise ValueRejected("expected one of %s, got %r" % (", ".join(opts), value))
         return str(value)
 
-    def format_value(self, d, value):
-        """Canonical value -> the token substituted for {value} in the set template."""
+    def format_value(self, d, value, channel=None, setting=None):
+        """Canonical value -> the token substituted for {value} in the set template. A control
+        with `encode` gets it from its helper (setting(name) -> value, for the helper's `needs`)."""
+        if d.get("encode"):
+            return self._encode(d, value, channel, setting)
         kind = d.get("kind", "text")
         if kind == "number":
             fmt = d.get("format")
@@ -367,10 +505,12 @@ class DeviceType:
             return str(opt.get("token", value))
         return str(value)
 
-    def parse(self, d, text):
+    def parse(self, d, text, channel=None, setting=None):
         """Instrument response text -> value, using the item's `parse` (default from its kind)."""
         p = d.get("parse") or {"number": "number", "bool": "bool", "enum": "enum"}.get(d.get("kind"), "number")
         text = text.strip()
+        if isinstance(p, dict) and "helper" in p:
+            return self._parse_helper(d, p, text, channel, setting)
         if isinstance(p, dict):  # {regex: '...'} then the kind's own parser on group 1
             m = re.search(p["regex"], text)
             if not m:
@@ -413,6 +553,27 @@ class DeviceType:
             raise ValueError("unknown enum response %r" % text)
         return text
 
+    def _parse_helper(self, d, p, text, channel, setting):
+        """parse: {helper}: the helper's value, checked like any other (ValueError if it doesn't fit)."""
+        from .helpers import HelperFailure
+        try:
+            v = self.call_helper(p["helper"], text, self.helper_ctx(p, channel, setting))
+        except HelperFailure as exc:
+            if exc.code == "helper":
+                raise HelperFailure("bad_response", str(exc))
+            raise
+        if "kind" in d:     # a control: the value must be one it can take
+            try:
+                return self.coerce(d, v, channel)
+            except ValueRejected as exc:
+                raise ValueError("%s gave %r: %s" % (p["helper"], v, exc))
+        ok = isinstance(v, (int, float, str)) or (
+            isinstance(v, list) and all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in v))
+        if not ok:
+            raise ValueError("%s gave %r: a reading is a number, text, true/false or a list of numbers"
+                             % (p["helper"], v))
+        return v
+
     BLOCK_FORMATS = {"float32": (">", "f", 4), "float64": (">", "d", 8),
                      "float32_swapped": ("<", "f", 4), "float64_swapped": ("<", "d", 8)}
 
@@ -438,7 +599,10 @@ class DeviceType:
                 "menu": self.raw.get("menu") or [], "panel": self.raw.get("panel"),
                 "identify": {"probe": self.probe, "match": self.match},
                 "has_safe_off": bool(self.safe_off), "roles": self.raw.get("roles") or {},
-                "display": self.display, "restore": self.restore}
+                "display": self.display, "restore": self.restore,
+                "helpers": None if self.helpers is None else {
+                    "hash": self.helpers.hash, "functions": self.helper_info.get("functions"),
+                    "slots": self.helper_info.get("slots")}}
 
 
 def _number(v):
@@ -611,6 +775,15 @@ def _check_status(e, p, d, readouts, key):
         rd = None
     elif bool(rd.get("per_channel")) != bool(d.get("per_channel")):
         e.append("%s.readout: per_channel must match the control's" % path)
+    if "field" in spec:     # a field of the readout's helper fields (readouts.X.fields)
+        if set(spec) - {"readout", "field"}:
+            e.append("%s: with field, only readout and field (unknown: %s)"
+                     % (path, ", ".join(sorted(set(spec) - {"readout", "field"}))))
+        if not isinstance(spec["field"], str) or not KEY.match(spec["field"]):
+            e.append("%s.field: a field name (letters, digits, _)" % path)
+        if rd is not None and not isinstance(rd.get("fields"), dict):
+            e.append("%s.readout: %r has no helper fields (readouts.%s.fields)" % (path, spec["readout"], spec["readout"]))
+        return
     if "any_bits" in spec:     # the original form: an on/off setting, on while any bit is set
         if key != "infer" or set(spec) != {"readout", "any_bits"}:
             e.append("%s: needs exactly readout and any_bits (or readout and cases)" % path)
@@ -666,6 +839,22 @@ def _check_decode(e, p, d, readouts):
     spec = d["decode"]
     if d.get("query") or d.get("read") or d.get("poll"):
         e.append("%s.decode: not with query, read or poll (it comes from its source readout)" % p)
+    if isinstance(spec, dict) and "field" in spec:      # a field of the source's helper fields
+        src = readouts.get(spec.get("readout"))
+        if not isinstance(src, dict):
+            e.append("%s.decode.readout: no such readout %r" % (p, spec.get("readout")))
+        elif not isinstance(src.get("fields"), dict):
+            e.append("%s.decode.readout: %r has no helper fields (readouts.%s.fields)"
+                     % (p, spec.get("readout"), spec.get("readout")))
+        elif bool(src.get("per_channel")) != bool(d.get("per_channel")):
+            e.append("%s.decode.readout: per_channel must match" % p)
+        if set(spec) - {"readout", "field"}:
+            e.append("%s.decode: with field, only readout and field" % p)
+        if not isinstance(spec["field"], str) or not KEY.match(spec["field"]):
+            e.append("%s.decode.field: a field name (letters, digits, _)" % p)
+        if d.get("parse") not in ("bool", "text", "number"):
+            e.append("%s.parse: bool, text or number for a decoded field" % p)
+        return
     if d.get("parse") not in ("bool", "text"):
         e.append("%s.parse: bool or text for a decoded readout" % p)
         return
@@ -858,6 +1047,214 @@ def _check_display(e, raw):
             e.append("display.%s: %r must have parse: list" % (k, disp[k]))
 
 
+SLOT_NAMES = {"encode": "encode (a setting to its command token)", "inverse": "inverse (a token to its setting)",
+              "parse": "parse (an answer to a value)", "fields": "fields (a reading to named values)",
+              "sim": "sim (the simulator's answer)"}
+
+
+def helper_uses(raw):
+    """Every helper function the YAML names: [(path, function, slot)]."""
+    out = []
+    for section in ("controls", "readouts"):
+        items = raw.get(section) if isinstance(raw.get(section), dict) else {}
+        for name, d in items.items():
+            if not isinstance(d, dict):
+                continue
+            p = "%s.%s" % (section, name)
+            enc = d.get("encode")
+            if isinstance(enc, dict):
+                out.append((p + ".encode.helper", enc.get("helper"), "encode"))
+                out.append((p + ".encode.inverse", enc.get("inverse"), "inverse"))
+            if isinstance(d.get("parse"), dict) and "helper" in d["parse"]:
+                out.append((p + ".parse.helper", d["parse"]["helper"], "parse"))
+            if isinstance(d.get("fields"), dict):
+                out.append((p + ".fields.helper", d["fields"].get("helper"), "fields"))
+    sim = raw.get("sim") if isinstance(raw.get("sim"), dict) else {}
+    for name, spec in (sim.get("readouts") if isinstance(sim.get("readouts"), dict) else {}).items():
+        if isinstance(spec, dict) and "helper" in spec:
+            out.append(("sim.readouts.%s.helper" % name, spec["helper"], "sim"))
+    return out
+
+
+def slot_uses(text):
+    """The helper slots a type's YAML names, for a client's stub generator:
+    [{fn, kind, where, fields}], fields being the field names read from a fields helper. Works on
+    YAML that doesn't validate; [] when it doesn't parse."""
+    try:
+        raw = yaml.safe_load(text)
+    except yaml.YAMLError:
+        return []
+    if not isinstance(raw, dict):
+        return []
+    fields = {}
+    for _, readout, field in _field_uses(raw):
+        if isinstance(readout, str) and isinstance(field, str) and field not in fields.setdefault(readout, []):
+            fields[readout].append(field)
+    out = []
+    for path, fn, kind in helper_uses(raw):
+        if isinstance(fn, str):
+            where = ".".join(path.split(".")[:-2 if kind in ("encode", "inverse", "parse", "fields") else -1])
+            u = {"fn": fn, "kind": kind, "where": where}
+            if kind == "fields":
+                u["fields"] = fields.get(where.split(".")[1], [])
+            out.append(u)
+    return out
+
+
+def _field_uses(raw):
+    """Every `field:` consumer: [(path, source readout, field)]."""
+    out = []
+    for name, d in ((raw.get("controls") or {}) if isinstance(raw.get("controls"), dict) else {}).items():
+        for key in ("readback", "infer"):
+            spec = d.get(key) if isinstance(d, dict) else None
+            if isinstance(spec, dict) and "field" in spec:
+                out.append(("controls.%s.%s.field" % (name, key), spec.get("readout"), spec["field"]))
+    for name, d in ((raw.get("readouts") or {}) if isinstance(raw.get("readouts"), dict) else {}).items():
+        spec = d.get("decode") if isinstance(d, dict) else None
+        if isinstance(spec, dict) and "field" in spec:
+            out.append(("readouts.%s.decode.field" % name, spec.get("readout"), spec["field"]))
+    return out
+
+
+def _check_helper_yaml(e, raw):
+    """helpers: and the slots that name helper functions (their syntax; the module is checked in
+    check_helper_module once it has been run)."""
+    uses = helper_uses(raw)
+    hs = raw.get("helpers")
+    if hs is None:
+        if uses:
+            e.append("%s: names a helper function, but the type has no helpers: section" % uses[0][0])
+        return
+    if not isinstance(hs, dict) or hs.get("api") != 1:
+        e.append("helpers: a mapping {api: 1, params: {...}}")
+    else:
+        for k in sorted(set(hs) - {"api", "params"}):
+            e.append("helpers.%s: unknown key (api, params)" % k)
+        if "params" in hs and not isinstance(hs["params"], dict):
+            e.append("helpers.params: a mapping of values passed to every helper call")
+    if not uses:
+        e.append("helpers: no slot names a helper function (encode, parse, fields or sim.readouts)")
+    for path, fn, slot in uses:
+        if not isinstance(fn, str) or not KEY.match(fn):
+            e.append("%s: a function name in the helper module" % path)
+    controls = raw.get("controls") if isinstance(raw.get("controls"), dict) else {}
+    readouts = raw.get("readouts") if isinstance(raw.get("readouts"), dict) else {}
+
+    def needs(p, spec):
+        n = spec.get("needs")
+        if n is None:
+            return
+        if not isinstance(n, list) or not all(isinstance(x, str) and x in controls for x in n):
+            e.append("%s.needs: a list of the type's controls (their values are passed in ctx.settings)" % p)
+
+    for name, d in controls.items():
+        if not isinstance(d, dict):
+            continue
+        p = "controls.%s" % name
+        enc = d.get("encode")
+        if enc is not None:
+            if not isinstance(enc, dict) or "helper" not in enc or "inverse" not in enc:
+                e.append("%s.encode: a mapping {helper, inverse, pattern?, needs?}" % p)
+                continue
+            for k in sorted(set(enc) - {"helper", "inverse", "pattern", "needs"}):
+                e.append("%s.encode.%s: unknown key" % (p, k))
+            if "pattern" in enc:
+                try:
+                    re.compile(enc["pattern"])
+                except (re.error, TypeError) as exc:
+                    e.append("%s.encode.pattern: %s" % (p, exc))
+            for k in ("format", "values"):
+                if k in d:
+                    e.append("%s.%s: not with encode (the helper makes the token)" % (p, k))
+            needs(p + ".encode", enc)
+    for section, items in (("controls", controls), ("readouts", readouts)):
+        for name, d in items.items():
+            if not isinstance(d, dict):
+                continue
+            p = "%s.%s" % (section, name)
+            ps = d.get("parse")
+            if isinstance(ps, dict) and "helper" in ps:
+                for k in sorted(set(ps) - {"helper", "needs"}):
+                    e.append("%s.parse.%s: unknown key (helper, needs)" % (p, k))
+                needs(p + ".parse", ps)
+                if d.get("block"):
+                    e.append("%s.parse: not a helper for a binary block" % p)
+    for name, d in readouts.items():
+        if not isinstance(d, dict) or "fields" not in d:
+            continue
+        p = "readouts.%s" % name
+        f = d["fields"]
+        if not isinstance(f, dict) or "helper" not in f:
+            e.append("%s.fields: a mapping {helper, needs?}" % p)
+            continue
+        for k in sorted(set(f) - {"helper", "needs"}):
+            e.append("%s.fields.%s: unknown key (helper, needs)" % (p, k))
+        needs(p + ".fields", f)
+        if d.get("decode") or d.get("accuracy") or d.get("block"):
+            e.append("%s.fields: only on a readout that is read (query or read), not decoded or a block" % p)
+    sim = raw.get("sim") if isinstance(raw.get("sim"), dict) else {}
+    for name, spec in (sim.get("readouts") if isinstance(sim.get("readouts"), dict) else {}).items():
+        if isinstance(spec, dict) and "helper" in spec:
+            if name not in readouts:
+                e.append("sim.readouts.%s: no such readout" % name)
+            if set(spec) - {"helper"}:
+                e.append("sim.readouts.%s: with helper, nothing else (the helper makes the answer)" % name)
+
+
+def _tb_line(tb):
+    """' (helper.py, line N)' from a traceback, or ''."""
+    lines = re.findall(r'File "helper\.py", line (\d+)', tb or "")
+    return " (helper.py, line %s)" % lines[-1] if lines else ""
+
+
+def check_helper_module(raw, info):
+    """Problems with a helper module against the YAML that uses it. `info` is what the module
+    declared when it was run: {api, functions, slots, examples}."""
+    from .helpers import API, SLOT_KINDS
+    e = []
+    if info.get("api") != API:
+        e.append("helpers: the module must set HELPER_API = %d (it has %r)" % (API, info.get("api")))
+    functions = set(info.get("functions") or ())
+    slots = info.get("slots")
+    if not isinstance(slots, dict):
+        return e + ["helpers: the module needs SLOTS, a mapping {function name: (slot, field names or None)}"]
+    declared = {}
+    for fn, v in slots.items():
+        kind = v[0] if isinstance(v, list) and v else v
+        fields = v[1] if isinstance(v, list) and len(v) > 1 else None
+        if kind not in SLOT_KINDS:
+            e.append("helpers: SLOTS[%r]: the slot is one of %s" % (fn, ", ".join(SLOT_KINDS)))
+            continue
+        if fn not in functions:
+            e.append("helpers: SLOTS names %r, but the module has no such function" % fn)
+        if kind == "fields" and not (isinstance(fields, list) and fields and all(
+                isinstance(x, str) and KEY.match(x) for x in fields)):
+            e.append("helpers: SLOTS[%r]: a fields helper lists its field names: ('fields', ['range', ...])" % fn)
+        declared[fn] = (kind, fields)
+    for path, fn, slot in helper_uses(raw):
+        if fn not in functions:
+            e.append("%s: the helper module has no function %r" % (path, fn))
+        elif fn not in declared:
+            e.append("%s: %r isn't in the module's SLOTS" % (path, fn))
+        elif declared[fn][0] != slot:
+            e.append("%s: SLOTS says %r is a %s helper, not %s" % (path, fn, declared[fn][0], SLOT_NAMES[slot]))
+    readouts = raw.get("readouts") or {}
+    for path, rname, field in _field_uses(raw):
+        fn = ((readouts.get(rname) or {}).get("fields") or {}).get("helper")
+        names = (declared.get(fn) or (None, None))[1] or []
+        if fn in declared and field not in names:
+            e.append("%s: %r isn't one of %s's fields (%s)" % (path, field, fn, ", ".join(names)))
+    examples = info.get("examples") or []
+    tried = {x.get("fn") for x in examples}
+    for fn in sorted(declared):
+        if fn not in tried:
+            e.append("helpers: EXAMPLES has none for %s (every helper function needs at least one)" % fn)
+    for x in examples:
+        if not x.get("ok"):
+            e.append("helpers: EXAMPLES[%d] fails: %s" % (x.get("i", 0), x.get("detail")))
+    return e
+
+
 def validate(raw):
     """Return a list of problems with a parsed type file (empty when valid)."""
     e = []
@@ -872,7 +1269,7 @@ def validate(raw):
     known = {"schema", "type", "version", "title", "manufacturer", "model", "description", "verified",
              "connection", "identify", "errors", "init", "channels", "controls", "readouts", "actions",
              "safe_off", "menu", "panel", "sim", "notes", "references", "roles", "restore", "display",
-             "complete"}
+             "complete", "helpers"}
     for k in raw:
         if k not in known:
             e.append("%s: unknown top-level key" % k)
@@ -1058,7 +1455,9 @@ def validate(raw):
                     for i, c in enumerate(send):
                         _check_template(e, "%s.send[%d]" % (p, i), c, allowed)
             parse = d.get("parse")
-            if isinstance(parse, dict):
+            if isinstance(parse, dict) and "helper" in parse:
+                pass        # checked in _check_helper_yaml
+            elif isinstance(parse, dict):
                 try:
                     re.compile(parse.get("regex", ""))
                 except re.error as exc:
@@ -1087,6 +1486,7 @@ def validate(raw):
         e.append("channels.select: required, since %s doesn't name its channel" % unnamed[0])
     _check_roles(e, raw, channels)
     _check_display(e, raw)
+    _check_helper_yaml(e, raw)
     if "restore" in raw and not isinstance(raw["restore"], bool):
         e.append("restore: true or false")
     for k in ("init", "safe_off"):

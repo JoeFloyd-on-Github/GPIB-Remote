@@ -34,6 +34,16 @@ data_dir: /var/lib/gpibremote/data
 git:
   enabled: true
 
+# Device types may come with a helper module: Python functions for what the YAML can't express,
+# run by the gpibhelper runtime (MicroPython in a seccomp sandbox: no files, network or other
+# programs). Build it with deploy/build-helper-runtime.sh. Without it, built-in types' helpers run
+# in CPython and helper code from clients is refused.
+helpers:
+  uploads: true         # accept types with helper modules from clients (web wizard, gpibctl type push)
+  # runtime: /opt/gpibremote/helper/gpibhelper
+  # call_timeout: 200ms # per call
+  # allow_unsandboxed: false   # true runs clients' helper code in CPython without a sandbox: only on a trusted bench
+
 locks:
   idle_timeout: 15min   # a control lock is released after this long without activity
 

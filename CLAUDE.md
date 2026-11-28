@@ -36,6 +36,12 @@ instrument.
   7. unit tests.
 - **Talk-only and raw instruments** still get a type: `generic.talk-meter` and `generic.raw`
   are examples.
+- **The one exception: a type's helper module** (`<version>.helpers.py`, device-type-format.md
+  section 20). It is the only device-specific code, it belongs to the type version, and it runs
+  only in the four slots (encode, parse, fields, sim), in the sandbox when it comes from a client
+  (`helpers.py`, `helper_runner.py`; the sandbox is `deploy/helper-runtime/`). Use it only for
+  what the YAML can't express; when several instruments need the same thing, it is a format
+  feature instead. Never let helper code reach the bus, the server's state or other types.
 
 ### 2. The web client and the CLI stay in step
 
@@ -66,6 +72,7 @@ Every user-facing feature must be reachable, and tested, from both the web clien
 | Add / edit / delete instruments | Add an instrument, Edit | `inst create/update/delete/show/identify/history` |
 | Device types | Types: page, YAML editor, wizard | `types`, `type show/yaml/validate/push/history` |
 | Simulator test of a type or draft | Test in simulator (type page, editor, wizard) | `type test FILE\|TYPE` |
+| Helper modules | wizard Helpers step, editor's helper module (upload, insert stubs, run examples), type page source, instrument page helper errors | `type validate/test/push FILE` (picks up `FILE.helpers.py` or `--helpers`), `type yaml --helpers`, `type show`, `helpers test FILE` |
 | Simulated instrument | Simulate instrument | `sim TYPE` |
 | Read-only check of an instrument | Check (instrument page) | `check INSTANCE` |
 | Raw GPIB | Raw GPIB console | `query`, `write`, `read`, `poll`, `clear`, `local`, `trigger`, `listeners` |

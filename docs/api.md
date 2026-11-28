@@ -55,8 +55,10 @@ used by convention if its keys have the usual names.
 | `add(id, type, pad, board=0, sad=0, name=, notes=, limits={key: (lo, hi)}, overrides=, safe_state=, poll_mode=, off_on_disconnect=False, restore=None, verify=True)` | Configure an instrument and return its handle. `type` is `"hp.3457a"` (latest) or `"hp.3457a@1.1.0"`. The identify probe's answer is in the handle's `identify_result`. `restore=False` stops the server reapplying settings when the instrument comes back (types with `restore`). |
 | `remove(id)` | Delete a configuration (history stays). |
 | `types()`, `type_model(ref)`, `type_ref(name)` | Device types, one type's full model, a name's latest `type@version`. |
-| `type_yaml(ref)`, `validate_type(text)`, `push_type(text, message)`, `type_history(type=None, limit=30)` | Type files: read, check, store a new type or version, history. |
-| `test_type(source)` | Run a type against a simulated instrument built from it: `source` is a ref (`"hp.3457a@1.3.1"`) or a draft's YAML text (not stored). Returns the report (`ok`, `passed`, `failed`, `skipped`, `checks`). |
+| `type_yaml(ref)`, `validate_type(text, helpers=None)`, `push_type(text, message, helpers=None)`, `type_history(type=None, limit=30)` | Type files: read, check, store a new type or version, history. `helpers` is the helper module's source, for a type that has one ([device-type-format.md, section 20](device-type-format.md#20-helpers)). |
+| `type_helpers(ref)` | A type's helper module source, or None. |
+| `test_type(source, helpers=None)` | Run a type against a simulated instrument built from it: `source` is a ref (`"hp.3457a@1.3.1"`) or a draft's YAML text (not stored, with its `helpers`). Returns the report (`ok`, `passed`, `failed`, `skipped`, `checks`). |
+| `test_helpers(source)` | Run a helper module's `EXAMPLES` in the server's sandbox: `{ok, functions, slots, examples: [{i, fn, ok, detail}], sandboxed}`, or `ok: False` with `error` when it doesn't load. |
 | `simulate(type, id=None, name=None, pad=None)` | Add an instrument simulated from a type on the server's simulated board (normally 9) and return its handle. Default id `sim-<model>`, first free address. |
 | `docs()` | The server's documentation: `[{path, title}]`. |
 | `doc(path)` | One document's Markdown text, e.g. `doc("adding-a-device.md")`. |

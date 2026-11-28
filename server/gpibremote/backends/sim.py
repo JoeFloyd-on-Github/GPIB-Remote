@@ -107,6 +107,7 @@ class TypeSimInstrument:
         self.remote = False
         self.triggers = 0
         self.log = []  # commands received, for tests
+        self.problems = []  # helper failures (the type test reports them)
         self.refuse = {}   # tests: command (upper case) -> error it queues instead of taking it
         # set templates, most specific (longest literal text) first so '{value}' alone is tried last
         sets = [(name, d, _template_regex(d["set"])) for name, d in dtype.controls.items()]
@@ -127,8 +128,22 @@ class TypeSimInstrument:
             return next(iter(d.get("options") or {}), "")
         return ""
 
-    def _respond(self, d, value):
+    def _values(self, ch):
+        """setting(name) -> the simulated value, for helpers' `needs`."""
+        return lambda name: self.state.get((name, ch), self.state.get((name, None)))
+
+    def _token(self, d, value, ch):
+        """The token the type sends for a value (a helper's, for a control with encode)."""
+        return self.t.format_value(d, value, ch, self._values(ch))
+
+    def _respond(self, d, value, ch=None):
         kind = d.get("kind")
+        if d.get("encode"):
+            try:
+                return self._token(d, value, ch)
+            except ValueError as exc:
+                self.problems.append("encoding the answer to a get: %s" % exc)
+                return ""
         if kind == "number":
             return "%+.8E" % value
         if kind == "bool":
@@ -139,6 +154,13 @@ class TypeSimInstrument:
 
     def _readout(self, name, ch, binary=True):
         spec = self.sim_readouts.get(name) or {}
+        if "helper" in spec:    # the type's helper builds the answer from the settings
+            state = {n: v for (n, c), v in self.state.items() if c is None or c == ch}
+            try:
+                return self.t.sim_answer(name, state, ch)
+            except ValueError as exc:
+                self.problems.append("sim.readouts.%s: %s" % (name, exc))
+                return ""
         if "sweep" in spec:    # a trace: one value (or a real, imaginary pair) per point
             n = max(2, int(self.state.get((spec["sweep"], ch), 0) or 201))
             fmt = spec.get("complex_when")      # {control: [values]}: pairs while it has one of them
@@ -206,7 +228,7 @@ class TypeSimInstrument:
             for ch in (list(t.channels) if d.get("per_channel") else [None]):
                 if cmd.upper() == t.render(g, ch).upper() and (
                         "{channel" in g or ch is None or ch == self.channel):
-                    return self._respond(d, self.state[(name, ch)])
+                    return self._respond(d, self.state[(name, ch)], ch)
         return None
 
     def handle(self, line):
@@ -255,7 +277,11 @@ class TypeSimInstrument:
             token = m.group("value").strip() if "value" in m.groupdict() else ""
             kind = d.get("kind")
             try:
-                if kind == "number":
+                if d.get("encode"):     # the type's helper says what the token stands for
+                    value = self.t.decode_token(d, token, ch, self._values(ch))
+                    if self._token(d, value, ch) != token:
+                        continue
+                elif kind == "number":
                     value = float(token)
                 elif kind == "bool":
                     tokens = {str(self.t.format_value(d, True)).upper(): True,
@@ -265,7 +291,9 @@ class TypeSimInstrument:
                     value = next(n for n in d["options"] if self.t.format_value(d, n).upper() == token.upper())
                 else:
                     value = token
-            except (ValueError, KeyError, StopIteration):
+            except (ValueError, KeyError, StopIteration) as exc:
+                if getattr(exc, "code", None) == "helper_error":
+                    self.problems.append("controls.%s.encode: %s" % (name, exc))
                 continue
             self.state[(name, ch)] = value
             return True

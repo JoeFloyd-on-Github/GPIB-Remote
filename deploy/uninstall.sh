@@ -2,7 +2,7 @@
 # Remove the GPIB-Remote server: stop and disable the service, delete /opt/gpibremote/app and
 # the venv. Installed as /opt/gpibremote/uninstall.sh.
 #
-#   sudo /opt/gpibremote/uninstall.sh          keeps data, configuration and the built Python
+#   sudo /opt/gpibremote/uninstall.sh          keeps data, configuration, the built Python and helper sandbox
 #   sudo /opt/gpibremote/uninstall.sh --purge  also deletes /var/lib/gpibremote (device types and
 #                                              instances history!) and /etc/gpibremote
 set -eu
@@ -24,7 +24,7 @@ rm -f /etc/systemd/system/gpibremote.service
 command -v systemctl >/dev/null 2>&1 && systemctl daemon-reload 2>/dev/null || true
 rm -rf /opt/gpibremote/app /opt/gpibremote/app.new /opt/gpibremote/app.old /opt/gpibremote/venv \
     /opt/gpibremote/VERSION
-echo "gpibremote: service removed; kept /opt/gpibremote/python"
+echo "gpibremote: service removed; kept /opt/gpibremote/python and /opt/gpibremote/helper (built on the Pi)"
 if [ "$PURGE" -eq 1 ]; then
     rm -rf /var/lib/gpibremote /etc/gpibremote
     userdel gpibremote 2>/dev/null || true

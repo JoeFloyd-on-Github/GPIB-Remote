@@ -1,9 +1,11 @@
 // The new device type wizard: step by step from the manual to a type's YAML, which is then
 // validated, tested in the simulator, saved, or opened in the editor for what the wizard doesn't
-// cover. The draft is kept in localStorage, so the wizard can be left and resumed.
+// cover. The draft is kept in localStorage, so the wizard can be left and resumed. A type may come
+// with a helper module (Python run in the server's sandbox) for what the YAML can't express.
 
 import { h, clear, toast, errText, download } from "./util.js";
 import { reportView, docRef } from "./docs.js";
+import { HELPERS_DRAFT, helperPanel, helperReport, slotUses } from "./helpercode.js";
 
 const KEY = /^[A-Za-z][A-Za-z0-9_]*$/;
 const TYPE_NAME = /^[a-z0-9][a-z0-9_-]*(\.[a-z0-9][a-z0-9_-]*)+$/;
@@ -14,7 +16,9 @@ const GUIDE = "adding-a-device.md";
 
 const STEPS = [
   ["instrument", "Instrument"], ["talk", "Talking to it"], ["channels", "Channels"],
-  ["controls", "Controls"], ["readouts", "Readouts"], ["actions", "Actions"], ["finish", "Check and save"]];
+  ["controls", "Controls"], ["readouts", "Readouts"], ["actions", "Actions"], ["helpers", "Helpers (optional)"],
+  ["finish", "Check and save"]];
+const HELPERS_STEP = 6;
 
 // YAML literals for the terminations.
 const TERMS = { LF: '"\\n"', CRLF: '"\\r\\n"', CR: '"\\r"', none: '""' };
@@ -42,13 +46,16 @@ function blank() {
     board: "", pad: "",
     useChannels: false, select: "", channels: [],
     controls: [], readouts: [], actions: [],
+    useHelpers: false, helpers: "",
   };
 }
 const newControl = (kind) => ({ name: "", label: "", kind: kind || "number", set: "", get: "", answer: "", unit: "",
-  min: "", max: "", resolution: "", format: "", on: "", off: "", options: [], per_channel: false, description: "" });
+  min: "", max: "", resolution: "", format: "", on: "", off: "", options: [], per_channel: false, description: "",
+  encodeHelper: "", inverseHelper: "", encodePattern: "", readbackReadout: "", readbackField: "" });
 const newOption = () => ({ name: "", label: "", token: "", response: "", match: "" });
 const newReadout = () => ({ name: "", label: "", source: "query", query: "", answer: "", trigger: false, parse: "number",
-  regex: "", unit: "", poll: "", overload: "", per_channel: false, description: "", simValue: "", simNoise: "", simFollows: "" });
+  regex: "", unit: "", poll: "", overload: "", per_channel: false, description: "", simValue: "", simNoise: "", simFollows: "",
+  parseHelper: "", fieldsHelper: "", simHelper: "" });
 const newAction = () => ({ name: "", label: "", send: "", confirm: false, refresh: false, resets: false, per_channel: false, description: "" });
 const newChannel = () => ({ name: "", label: "", n: "", attrs: "" });
 
@@ -172,7 +179,14 @@ export function buildType(d) {
     description: text(d.description),
     references: lines(d.references).length ? lines(d.references) : undefined,
     notes: d.version + ": first version, from the manual (made with the type wizard).",
+    helpers: d.useHelpers ? { api: 1 } : undefined,
   };
+  const H = d.useHelpers;
+  const fnName = (step, what, fn) => {
+    if (!KEY.test(fn)) p.push([step, what + ": '" + fn + "' isn't a Python function name"]);
+    return fn;
+  };
+  const fieldReadouts = new Set(H ? d.readouts.filter((r) => text(r.fieldsHelper)).map((r) => r.name) : []);
   if (!TYPE_NAME.test(d.type || "")) p.push([0, "Type name: vendor.model in lower case, e.g. acme.dmm100"]);
   if (!/^\d+\.\d+\.\d+$/.test(d.version || "")) p.push([0, "Version: three numbers, e.g. 1.0.0"]);
 
@@ -229,7 +243,20 @@ export function buildType(d) {
     if (!o.set) p.push([3, what + ": needs a set command (a value that can only be read is a readout)"]);
     else if (!o.set.includes("{value}")) p.push([3, what + ": the set command has no {value}"]);
     if (c.kind === "text" && o.get) o.parse = "text";
-    if (c.kind === "bool" && (text(c.on) || text(c.off))) o.values = { on: text(c.on) || "1", off: text(c.off) || "0" };
+    const encoded = H && (text(c.encodeHelper) || text(c.inverseHelper));
+    if (encoded) {
+      o.encode = { helper: text(c.encodeHelper), inverse: text(c.inverseHelper), pattern: text(c.encodePattern) };
+      if (!o.encode.helper || !o.encode.inverse) p.push([3, what + ": an encode helper needs both functions, value to text and text to value"]);
+      else { fnName(3, what, o.encode.helper); fnName(3, what, o.encode.inverse); }
+      if (o.encode.pattern) regex(3, what + " token pattern", o.encode.pattern);
+      delete o.format;
+    }
+    if (H && text(c.readbackReadout)) {
+      o.readback = { readout: c.readbackReadout.trim(), field: text(c.readbackField) };
+      if (!o.readback.field) p.push([3, what + ": name the field of " + o.readback.readout + " it is read back from"]);
+      if (!fieldReadouts.has(o.readback.readout)) p.push([3, what + ": readout " + o.readback.readout + " has no fields helper (step 5)"]);
+    }
+    if (c.kind === "bool" && !encoded && (text(c.on) || text(c.off))) o.values = { on: text(c.on) || "1", off: text(c.off) || "0" };
     if (c.kind === "enum") {
       o.options = new Map();
       if (!c.options.length) p.push([3, what + ": add the choices"]);
@@ -253,14 +280,20 @@ export function buildType(d) {
     if (r.source === "read") o.read = true;
     else { o.query = text(r.query); if (!o.query) p.push([4, what + ": give the query that reads it"]); }
     if (r.trigger) o.trigger = "get";
-    if (r.parse === "regex") {
+    if (r.parse === "helper") {
+      if (!H) p.push([4, what + ": parsed by a helper, but the type has no helper module (step 7)"]);
+      if (!text(r.parseHelper)) p.push([4, what + ": name the helper function that parses it"]);
+      else o.parse = { helper: fnName(4, what, r.parseHelper.trim()) };
+    } else if (r.parse === "regex") {
       o.parse = { regex: r.regex || "", as: "number" };
       if (!text(r.regex)) p.push([4, what + ": give the regular expression"]); else regex(4, what + " pattern", r.regex);
     } else if (r.parse !== "number") o.parse = r.parse;
     o.poll = text(r.poll);
     o.overload = numOr(r.overload);
+    if (H && text(r.fieldsHelper)) o.fields = { helper: fnName(4, what, r.fieldsHelper.trim()) };
     readouts[r.name] = o;
-    if (text(r.simFollows)) simReadouts[r.name] = { follows: r.simFollows.trim() };
+    if (H && text(r.simHelper)) simReadouts[r.name] = { helper: fnName(4, what, r.simHelper.trim()) };
+    else if (text(r.simFollows)) simReadouts[r.name] = { follows: r.simFollows.trim() };
     else if (text(r.simValue)) {
       simReadouts[r.name] = { value: r.parse === "text" ? String(r.simValue) : numOr(r.simValue),
         noise: r.parse === "text" ? undefined : numOr(r.simNoise) };
@@ -283,7 +316,18 @@ export function buildType(d) {
   const sim = { identity: t.identify ? text(d.sample) : undefined,
     readouts: Object.keys(simReadouts).length ? simReadouts : undefined };
   if (sim.identity || sim.readouts) t.sim = sim;
-  return { type: t, problems: p };
+  if (H) {
+    const src = String(d.helpers || "");
+    const uses = slotUses(t);
+    if (!src.trim()) p.push([HELPERS_STEP, "Helpers: write or upload the helper module, or turn helpers off"]);
+    if (!uses.length) p.push([HELPERS_STEP, "Helpers: no control or readout uses a helper function (steps 4 and 5)"]);
+    for (const fn of new Set(uses.map((u) => u.fn))) {
+      if (src.trim() && KEY.test(fn) && !new RegExp("^def\\s+" + fn + "\\s*\\(", "m").test(src)) {
+        p.push([HELPERS_STEP, "Helpers: the module has no function " + fn + " (Insert stubs adds one)"]);
+      }
+    }
+  }
+  return { type: t, problems: p, helpers: H ? String(d.helpers || "") : undefined };
 }
 
 // -- the view -------------------------------------------------------------------------------------
@@ -560,6 +604,18 @@ export class TypeWizard {
         field("Text sent for off", this.inp(c, "off", { class: "mono", placeholder: "0" }), "answers 1/0 and ON/OFF are understood either way"));
     }
     if (d.useChannels) f.push(field("Channels", this.chk(c, "per_channel", "one per channel")));
+    if (d.useHelpers) {
+      const fr = d.readouts.filter((r) => r.name && r.fieldsHelper).map((r) => [r.name, r.name]);
+      f.push(field("Encode helper (optional)", this.inp(c, "encodeHelper", { class: "mono", placeholder: "to_token" }),
+          "a function that makes the text sent for {value}, when a format can't"),
+        field("…and its inverse", this.inp(c, "inverseHelper", { class: "mono", placeholder: "from_token" }),
+          "the text back to the value: for the simulator and checks"),
+        field("Token pattern (optional)", this.inp(c, "encodePattern", { class: "mono", placeholder: "^#H[0-9A-F]{4}$" }),
+          "a regular expression every encoded text must match"),
+        field("Read back from (optional)", this.sel(c, "readbackReadout", [["", "its query"], ...fr], true),
+          fr.length ? "a readout whose fields helper decodes the settings" : "add a fields helper to a readout first (step 5)"));
+      if (c.readbackReadout) f.push(field("…its field", this.inp(c, "readbackField", { class: "mono", placeholder: c.name || "function" }), "a key of the dict the helper returns"));
+    }
     const body = [h("div", { class: "fgrid" }, f),
       field("Description (optional)", this.inp(c, "description", { placeholder: "the tooltip: anything surprising about it" }))];
     if (c.kind === "enum") body.push(this.optionsTable(c));
@@ -615,7 +671,9 @@ export class TypeWizard {
       f.push(field("Query", h("span", { class: "wrow" }, this.inp(r, "query", { class: "mono", placeholder: "READ?" }), this.ask(() => r.query, r, "answer", fillSim)),
         "some queries take a reading or change the mode: check the manual before asking"));
     }
-    f.push(field("Answer is read as", this.sel(r, "parse", PARSES, true)));
+    f.push(field("Answer is read as", this.sel(r, "parse", d.useHelpers || r.parse === "helper"
+      ? [...PARSES, ["helper", "a helper function"]] : PARSES, true)));
+    if (r.parse === "helper") f.push(field("Parse helper", this.inp(r, "parseHelper", { class: "mono", placeholder: "parse_reading" }), "the answer text to the value"));
     if (r.parse === "regex") f.push(field("Regular expression", this.inp(r, "regex", { class: "mono", placeholder: "VOUT\\s+(\\S+)" }), "group 1 is the number"));
     f.push(field("Unit", this.inp(r, "unit", { placeholder: "V" })),
       field("Poll every (optional)", this.inp(r, "poll", { class: "mono", placeholder: "2s" }), "while someone watches; empty = on demand"),
@@ -625,6 +683,12 @@ export class TypeWizard {
     f.push(field("Simulator answers", simIn, r.parse === "text" ? "text, e.g. a status byte" : "a number"));
     if (r.parse !== "text") f.push(field("Simulator noise", this.inp(r, "simNoise", { class: "mono", placeholder: "0.000005" }), "random +/- amount"));
     f.push(field("…or the value of control", this.inp(r, "simFollows", { class: "mono", placeholder: "voltage" }), "e.g. a measured voltage that follows the setting"));
+    if (d.useHelpers) {
+      f.push(field("Fields helper (optional)", this.inp(r, "fieldsHelper", { class: "mono", placeholder: "decode_status" }),
+          "decodes the reading into named settings, which controls read back (step 4)"),
+        field("…or the simulator's helper", this.inp(r, "simHelper", { class: "mono", placeholder: "encode_status" }),
+          "builds the simulated answer from the simulated settings"));
+    }
     return this.itemCard(d.readouts, i, r.name || "new readout", [h("div", { class: "fgrid" }, f),
       field("Description (optional)", this.inp(r, "description", { placeholder: "e.g. what taking a reading does to the instrument" }))]);
   }
@@ -656,18 +720,49 @@ export class TypeWizard {
     ];
   }
 
-  // -- 7. check and save --
+  // -- 7. helpers --
+  step_helpers() {
+    const d = this.d;
+    const el = [
+      this.help("Most instruments need none of this. A helper module is a few Python functions for what the YAML can't say: ",
+        "a value sent in an odd encoding, an answer no pattern can read, or status bytes whose layout needs rules checked ",
+        "before they are trusted. The server runs them in a sandbox; each one is named on the control or readout it serves (",
+        docRef(FMT, "Helpers", "20-helpers"), ", ", docRef(GUIDE, "When the YAML can't express it", "when-the-yaml-cant-express-it"), ")."),
+      this.chk(d, "useHelpers", "This type has a helper module", true),
+    ];
+    if (!d.useHelpers) {
+      if (d.helpers.trim()) el.push(this.help("The module you wrote is kept in the draft, but not used while this is off."));
+      return el;
+    }
+    const uses = slotUses(buildType(d).type);
+    el.push(
+      h("h3", null, "Where the type uses it"),
+      uses.length ? h("table", { class: "grid wtable" },
+        h("thead", null, h("tr", null, ["Function", "Slot", "Used by", "Returns"].map((x) => h("th", null, x)))),
+        h("tbody", null, uses.map((u) => h("tr", null, h("td", { class: "mono" }, u.fn), h("td", null, u.kind), h("td", { class: "mono" }, u.where),
+          h("td", { class: "muted small" }, {
+            encode: "the text sent for {value}", inverse: "the value for a text", parse: "the value",
+            fields: "a dict" + (u.fields && u.fields.length ? ": " + u.fields.join(", ") : ""), sim: "the simulated answer" }[u.kind])))))
+        : this.help("Nothing yet: name helper functions on the controls (encode, read back from) and readouts (parse, fields, simulator) on steps 4 and 5."),
+      h("h3", null, "The module"),
+      helperPanel(this.app.client, {
+        get: () => d.helpers, set: (v) => { d.helpers = v; this.save(); },
+        uses: () => slotUses(buildType(d).type), name: () => (d.type || "type") + "-" + d.version }));
+    return el;
+  }
+
+  // -- 8. check and save --
   step_finish() {
-    const { type, problems } = buildType(this.d);
+    const { type, problems, helpers } = buildType(this.d);
     const yaml = toYaml(type);
     const msgs = h("div", { class: "msgs" });
     const message = h("input", { type: "text", class: "wide", placeholder: "what this is (saved in the history)", value: "First version, from the manual" });
     const c = this.app.client;
     const validate = async () => {
       try {
-        const v = await c.request("types.validate", { yaml });
+        const v = await c.request("types.validate", { yaml, helpers });
         clear(msgs).append(v.valid
-          ? h("p", { class: "ok" }, "Valid: " + v.ref + (v.exists ? " — this version already exists; change the version on step 1" : ""))
+          ? h("div", null, h("p", { class: "ok" }, "Valid: " + v.ref + (v.exists ? " — this version already exists; change the version on step 1" : "")), helperReport(v.helpers))
           : h("div", { class: "error" }, h("p", null, "Not valid (each line is path: problem):"), h("ul", null, v.errors.map((e) => h("li", { class: "mono" }, e)))));
         return v;
       } catch (e) { toast(errText(e), "error"); return null; }
@@ -677,7 +772,7 @@ export class TypeWizard {
       if (!v || !v.valid) return;
       e.target.disabled = true;
       try {
-        const r = await c.request("types.test", { yaml });
+        const r = await c.request("types.test", { yaml, helpers });
         clear(this.reportBox).append(reportView(r, "Simulator test of the draft"),
           h("p", { class: "muted small" }, "The simulator is built from the draft, so a pass shows the type is consistent, not that the commands are right: ",
             "compare the commands sent with the manual (", docRef("simulation-and-testing.md", "Simulation and testing"), ")."));
@@ -689,14 +784,17 @@ export class TypeWizard {
       if (!v || !v.valid) return;
       if (v.exists) return;
       try {
-        const p = await c.request("types.put", { yaml, message: message.value.trim() || undefined });
+        const p = await c.request("types.put", { yaml, helpers, message: message.value.trim() || undefined });
         toast(p.added ? "Saved " + p.ref : p.ref + " is unchanged", "ok");
         this.app.forgetModels();
         location.hash = "#/types/" + encodeURIComponent(p.ref);
       } catch (e) { clear(msgs).append(h("div", { class: "error" }, h("p", null, errText(e)))); }
     };
     const edit = () => {
-      try { sessionStorage.setItem(DRAFT, yaml); } catch { /* */ }
+      try {
+        sessionStorage.setItem(DRAFT, yaml);
+        if (helpers != null) sessionStorage.setItem(HELPERS_DRAFT, helpers); else sessionStorage.removeItem(HELPERS_DRAFT);
+      } catch { /* */ }
       location.hash = "#/types/new?draft=wizard";
     };
     return [
@@ -706,20 +804,22 @@ export class TypeWizard {
         : h("p", { class: "ok" }, "Nothing missing that the wizard can see. Validate and test it in the simulator, then save it."),
       h("h3", null, "The type"),
       h("pre", { class: "yaml" }, yaml),
+      helpers != null ? [h("h3", null, "Its helper module"), h("pre", { class: "yaml" }, helpers || "(empty)")] : "",
       msgs,
       h("div", { class: "btns" }, message,
         h("button", { onclick: validate }, "Validate"),
         h("button", { onclick: test, title: "Validate, then run the draft against a simulated instrument (nothing is saved)" }, "Test in simulator"),
         h("button", { onclick: edit, title: "Continue in the YAML editor, for what the wizard doesn't cover" }, "Open in editor"),
         h("button", { onclick: () => download((type.type || "type") + "-" + type.version + ".yaml", yaml) }, "Download"),
+        helpers != null ? h("button", { onclick: () => download((type.type || "type") + "-" + type.version + ".helpers.py", helpers) }, "Download .py") : "",
         h("button", { class: "primary", onclick: save }, "Save")),
       h("h3", null, "Next"),
       h("ul", { class: "whelp" },
         h("li", null, "After saving: on the type's page, ", h("strong", null, "Simulate instrument"), " makes a simulated one to try; then add the real one and press ",
           h("strong", null, "Check"), " (", docRef(GUIDE, "steps 7 and 8", "7-try-it-as-a-simulated-instrument"), ")."),
         h("li", null, "Not in the wizard, for the editor: a menu grouping items into cards (", docRef(FMT, "menu", "menu"), "), roles for test scripts (",
-          docRef(FMT, "Roles", "16-roles-for-test-scripts"), "), settings decoded from status bytes (", docRef(FMT, "infer and readback", "11-settings-decoded-from-status-readouts"),
-          "), traces and binary blocks, accuracy, rereads, wait and assumes."),
+          docRef(FMT, "Roles", "16-roles-for-test-scripts"), "), settings decoded from status bytes by bit cases (", docRef(FMT, "infer and readback", "11-settings-decoded-from-status-readouts"),
+          "), helper parameters and needs, traces and binary blocks, accuracy, rereads, wait and assumes."),
         h("li", null, "Later changes are made in the editor (", h("strong", null, "Edit as new version…"), " on the type's page). The wizard only makes new types.")),
     ];
   }

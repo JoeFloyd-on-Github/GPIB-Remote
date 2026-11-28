@@ -17,6 +17,7 @@ import time
 from . import PROTOCOL_VERSION, __version__
 from .backends import GpibError, GpibTimeout
 from .devicetypes import TypeError_, ValueRejected
+from .helpers import HelperFailure
 from .registry import RegistryError
 from .runtime import DeviceError
 
@@ -158,6 +159,10 @@ class Dispatcher:
             err = {"code": "invalid", "msg": "invalid device type", "errors": exc.errors}
         except ValueRejected as exc:
             err = {"code": "rejected", "msg": str(exc)}
+        except HelperFailure as exc:
+            err = {"code": "bad_response" if exc.code == "helper" else exc.code, "msg": str(exc)}
+            if exc.details:
+                err["details"] = exc.details
         except KeyError as exc:
             err = {"code": "bad_request", "msg": str(exc).strip("'\"")}
         except GpibTimeout as exc:
@@ -188,6 +193,8 @@ class Dispatcher:
         if self.registry is not None:
             info["sessions"] = [{"id": s.id, "who": str(s.who), "peer": s.peer,
                                  "client": s.client, "transport": s.transport} for s in self.hub.sessions]
+        from . import helpers as H
+        info["helpers"] = H.host().info()
         return info
 
     # -- documentation ------------------------------------------------------
@@ -226,26 +233,45 @@ class Dispatcher:
             out["model"] = t.describe()
         if fmt in ("yaml", "both"):
             out["yaml"] = t.text
+            out["helpers"] = t.helper_source
         return out
+
+    @staticmethod
+    def _draft(req):
+        """A type from a client: its YAML and, optionally, its helper module's source."""
+        from .devicetypes import DeviceType
+        helpers = req.get("helpers")
+        if helpers is not None and not isinstance(helpers, str):
+            raise ProtocolError("bad_request", "helpers: the helper module's source text")
+        return DeviceType(_str(req, "yaml"), helpers=helpers)
+
+    @staticmethod
+    def _helper_report(t):
+        if t.helpers is None:
+            return None
+        info = t.helper_info
+        return {"hash": t.helpers.hash, "functions": info.get("functions"), "slots": info.get("slots"),
+                "examples": info.get("examples"), "sandboxed": info.get("sandboxed")}
 
     async def op_types_validate(self, session, req):
         self._need_registry()
-        from .devicetypes import DeviceType
+        from .devicetypes import slot_uses
+        slots = slot_uses(_str(req, "yaml"))
         try:
-            t = DeviceType(_str(req, "yaml"))
+            t = await _blocking(self._draft, req)
         except TypeError_ as exc:
-            return {"valid": False, "errors": exc.errors}
+            return {"valid": False, "errors": exc.errors, "slots": slots}
         exists = t.version in self.registry.types.get(t.name, {})
-        return {"valid": True, "errors": [], "ref": t.ref, "exists": exists}
+        return {"valid": True, "errors": [], "ref": t.ref, "exists": exists, "helpers": self._helper_report(t),
+                "slots": slots}
 
     async def op_types_test(self, session, req):
         """Run a type (stored, or a draft's YAML) against a simulated instrument built from it."""
         self._need_registry()
-        from .devicetypes import DeviceType
         from . import typetest
         if req.get("yaml") is not None:
             try:
-                t = DeviceType(_str(req, "yaml"))
+                t = await _blocking(self._draft, req)
             except TypeError_ as exc:
                 return {"valid": False, "errors": exc.errors}
         else:
@@ -255,11 +281,37 @@ class Dispatcher:
 
     async def op_types_put(self, session, req):
         self._need_registry()
-        t, added = await _blocking(self.registry.put_type, _str(req, "yaml"), str(session.who), req.get("message"))
+        helpers = req.get("helpers")
+        if helpers is not None and not isinstance(helpers, str):
+            raise ProtocolError("bad_request", "helpers: the helper module's source text")
+        t, added = await _blocking(self.registry.put_type, _str(req, "yaml"), str(session.who), req.get("message"),
+                                   helpers)
         if added:
-            audit.info("%s added type %s", session, t.ref)
+            audit.info("%s added type %s%s", session, t.ref,
+                       " with helpers %s" % t.helpers.hash if t.helpers else "")
             self.hub.broadcast({"event": "type", "op": "added", "ref": t.ref})
         return {"ref": t.ref, "hash": t.hash, "added": added}
+
+    async def op_helpers_test(self, session, req):
+        """Run a helper module's examples in the sandbox, without a type: what the wizard's Run
+        examples button shows."""
+        from . import helpers as H
+        source = _str(req, "source")
+        if len(source.encode("utf-8")) > H.MAX_SOURCE:
+            raise ProtocolError("bad_request", "the module is over %d KB" % (H.MAX_SOURCE // 1024))
+        host = H.host()
+        why = host.refusal(False)
+        if why:
+            raise ProtocolError("refused", why)
+        audit.info("%s ran helper examples %s", session, H.source_hash(source))
+        try:
+            info = await _blocking(host.module(source).inspect)
+        except H.HelperFailure as exc:
+            return {"ok": False, "error": {"type": "worker", "msg": str(exc)}, "sandboxed": host.sandboxed}
+        if "error" in info:
+            return {"ok": False, "error": info["error"], "sandboxed": host.sandboxed}
+        ok = all(x.get("ok") for x in info.get("examples") or ())
+        return dict(info, ok=ok, hash=H.source_hash(source))
 
     async def op_types_history(self, session, req):
         self._need_registry()

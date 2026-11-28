@@ -280,3 +280,9 @@ button.link:hover:not(:disabled) { background: none; text-decoration: underline;
 .wproblems { border-left: 3px solid var(--warn); padding: 2px 12px; margin-bottom: 10px; }
 .wproblems ul { margin: 4px 0; padding-left: 18px; }
 .wnav { border-top: 1px solid var(--border); padding-top: 10px; margin-top: 16px; }
+/* helper module editor (wizard step 7, the YAML editor) */
+textarea.code-edit { width: 100%; box-sizing: border-box; font-size: 12.5px; min-height: 360px; background: var(--surface-1);
+  tab-size: 4; white-space: pre; overflow: auto; resize: vertical; }
+.helper-panel { margin: 8px 0; }
+.helper-panel .btns { align-items: center; }
+.helper-panel pre { white-space: pre-wrap; margin: 4px 0; }

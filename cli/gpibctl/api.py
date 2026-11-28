@@ -139,7 +139,7 @@ class Bench:
 
     # -- types ---------------------------------------------------------------------------------
     def types(self):
-        """Every device type: [{type, versions, latest, title, verified, builtin}]."""
+        """Every device type: [{type, versions, latest, title, verified, builtin, helpers}]."""
         return self.request("types.list")["types"]
 
     def type_model(self, ref):
@@ -156,23 +156,36 @@ class Bench:
         """A type's YAML file, exactly as stored."""
         return self.request("types.get", type=ref, format="yaml")["yaml"]
 
-    def validate_type(self, yaml_text):
-        """Check a type file without storing it: {valid, errors, ref, exists}."""
-        return self.request("types.validate", yaml=yaml_text)
+    def type_helpers(self, ref):
+        """A type's helper module source (docs/design-device-helpers.md), or None if it has none."""
+        return self.request("types.get", type=ref, format="yaml").get("helpers")
 
-    def push_type(self, yaml_text, message=None):
-        """Store a new type or version: {ref, hash, added}. A different file under an existing
-        version is refused (code `conflict`): bump the version instead."""
-        return self.request("types.put", yaml=yaml_text, message=message)
+    def validate_type(self, yaml_text, helpers=None):
+        """Check a type file (and its helper module's source, if it has one) without storing it:
+        {valid, errors, ref, exists, helpers: {functions, slots, examples, sandboxed} or None}."""
+        return self.request("types.validate", yaml=yaml_text, **({"helpers": helpers} if helpers else {}))
 
-    def test_type(self, source):
+    def push_type(self, yaml_text, message=None, helpers=None):
+        """Store a new type or version, with its helper module's source if it has one: {ref, hash,
+        added}. A different file under an existing version is refused (code `conflict`): bump the
+        version instead."""
+        return self.request("types.put", yaml=yaml_text, message=message, **({"helpers": helpers} if helpers else {}))
+
+    def test_type(self, source, helpers=None):
         """Run a type against a simulated instrument built from it, on the server: every control
         set and read back, every readout read, every action run. `source` is a type ref
-        ('hp.3457a', 'hp.3457a@1.3.1') or the YAML text of a draft. Returns {valid, errors, ok,
-        passed, failed, skipped, checks: [{what, key, ok, detail, commands}]}."""
+        ('hp.3457a', 'hp.3457a@1.3.1') or the YAML text of a draft (with `helpers`, its helper
+        module's source). Returns {valid, errors, ok, passed, failed, skipped, checks: [{what,
+        key, ok, detail, commands}]}."""
         if "\n" in source:
-            return self.request("types.test", yaml=source)
+            return self.request("types.test", yaml=source, **({"helpers": helpers} if helpers else {}))
         return self.request("types.test", type=source)
+
+    def test_helpers(self, source):
+        """Run a helper module's EXAMPLES in the server's sandbox: {ok, api, functions, slots,
+        examples: [{i, fn, ok, detail}], sandboxed} or {ok: False, error: {type, msg, tb}}.
+        Refused (code `refused`) by a server that doesn't run helper code from clients."""
+        return self.request("helpers.test", source=source)
 
     def docs(self):
         """The server's documentation: [{path, title}] of the Markdown files in its docs folder."""
