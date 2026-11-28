@@ -42,11 +42,14 @@ CONTENT_TYPES = {
     ".mjs": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
     ".json": "application/json", ".svg": "image/svg+xml", ".png": "image/png",
     ".ico": "image/x-icon", ".txt": "text/plain; charset=utf-8", ".yaml": "text/plain; charset=utf-8",
-    ".md": "text/plain; charset=utf-8",
+    ".md": "text/plain; charset=utf-8", ".pdf": "application/pdf",
 }
+# Read-only folders of the repository served beside the web client, for its documentation pages:
+# /docs/... (guides and device notes, with their manuals) and /devices/... (the built-in types).
+MOUNTS = ("docs", "devices")
 CLI_ZIP = "/download/gpibctl.zip"
 # What the CLI download holds: (directory relative to the repository, file pattern).
-CLI_FILES = (("cli/gpibctl", r".*\.py$"), ("scripts", r".*\.py$"), ("docs", r"^(api|protocol)\.md$"))
+CLI_FILES = (("cli/gpibctl", r".*\.py$"), ("scripts", r".*\.py$"), ("docs", r"^(api|protocol|adding-a-device|device-type-format|simulation-and-testing)\.md$"))
 CLI_README = """gpibctl %(version)s: command-line client and test-script API for GPIB-Remote
 Downloaded from http://%(web)s/ ; the server's protocol port is %(host)s:%(port)d.
 
@@ -272,8 +275,13 @@ class WebServer:
         rel = posixpath.normpath(urllib.parse.unquote(path)).lstrip("/")
         if rel in (".", ""):
             rel = "index.html"
-        full = os.path.realpath(os.path.join(self.root, *rel.split("/")))
-        if full != self.root and not full.startswith(self.root + os.sep):
+        root = self.root
+        top = rel.split("/", 1)[0]
+        if top in MOUNTS and not os.path.exists(os.path.join(self.root, top)):
+            root = os.path.realpath(os.path.join(self.src_root, top))
+            rel = rel[len(top):].lstrip("/") or "."
+        full = os.path.realpath(os.path.join(root, *rel.split("/")))
+        if full != root and not full.startswith(root + os.sep):
             return await self.respond(writer, 404, b"not found\n", close=close, head_only=head_only)
         if os.path.isdir(full):
             if not path.endswith("/"):

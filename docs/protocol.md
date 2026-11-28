@@ -54,7 +54,7 @@ the holder disconnects, or after the server's idle timeout (default 15 min). `de
 |---|---|---|
 | `hello` | `client`, `user`, `host` | `server`, `version`, `protocol`, `host`, `session` |
 | `ping` | | `t` |
-| `server.info` | | `version`, `protocol`, `uptime`, `boards`, `sessions` (`id`, `who`, `peer`, `client`, `transport` `tcp`/`ws`) |
+| `server.info` | | `version`, `protocol`, `uptime`, `boards` (`board`, `backend`; sim boards also `virtual`: true for the server's simulated board, where instances get a simulated instrument), `sessions` (`id`, `who`, `peer`, `client`, `transport` `tcp`/`ws`) |
 
 ### Types
 | op | Parameters | Result |
@@ -64,6 +64,9 @@ the holder disconnects, or after the server's idle timeout (default 15 min). `de
 | `types.validate` | `yaml` | `valid`, `errors`, `ref`, `exists` |
 | `types.put` | `yaml`, `message` | `ref`, `hash`, `added` (false if identical to the stored version). Different content under an existing version is a `conflict` |
 | `types.history` | `type`, `limit` | `commits`: `[{rev, author, date, message}]` |
+| `docs.list` | | `docs`: `[{path, title}]`, every Markdown file in the server's `docs/` folder (`adding-a-device.md`, `devices/hp-3457a/README.md`, ...) |
+| `docs.get` | `path` (as `docs.list` gives it) | `path`, `text` (the Markdown). `not_found` for anything outside `docs/` |
+| `types.test` | `yaml` (a draft, not stored) or `type` (`type@version`) | `valid`, `errors`; when valid, the simulator test's report: `ok`, `passed`, `failed`, `skipped`, `seconds`, `ref`, `checks`: `[{what, key, ok (true, false, null = skipped), detail, commands}]`. See docs/simulation-and-testing.md |
 
 ### Instances
 | op | Parameters | Result |
@@ -90,6 +93,7 @@ Instance document fields: `overrides.limits` (`{key: [min, max]}`), `overrides.p
 | `dev.set` | `instance`, `key`, `value` | value as read back (`read`, or `assumed`) |
 | `dev.action` | `instance`, `action`, `channel` | |
 | `dev.refresh` | `instance` | `state` after reading back every readable setting |
+| `dev.check` | `instance`, `readouts` (default true) | Read-only check against the type (identify, settings read back, each readout once, the error queue): the same report as `types.test`, with `instance` and `type`. Refused (`locked`) while someone else holds the lock |
 | `dev.lock` | `instance`, `force`, `reason` | `lock`: `{holder, session, since, idle}` |
 | `dev.unlock` | `instance` | |
 | `dev.locks` | | `locks`: `{instance: lock}` |

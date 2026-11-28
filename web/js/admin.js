@@ -2,6 +2,29 @@
 // and server information.
 
 import { h, clear, toast, errText, age, clock, download, rangeText, bounds } from "./util.js";
+import { reportView, docRef } from "./docs.js";
+import { DRAFT } from "./wizard.js";
+
+// Add an instrument simulated from a type on the server's simulated board, and open it.
+export async function simulateType(app, ref) {
+  const c = app.client;
+  const sims = (await c.request("server.info")).boards.filter((b) => b.backend === "sim");
+  const board = (sims.find((b) => b.virtual) || sims[0] || {}).board;
+  if (board === undefined) throw new Error("This server has no simulated board (sim_board in its configuration).");
+  const insts = (await c.request("instances.list")).instances;
+  const used = new Set(insts.filter((i) => i.address.board === board).map((i) => i.address.pad));
+  let pad = 1;
+  while (pad <= 30 && used.has(pad)) pad++;
+  if (pad > 30) throw new Error("Every address on the simulated board " + board + " is in use.");
+  const base = "sim-" + ref.split("@")[0].split(".").pop().toLowerCase().replace(/[^a-z0-9_-]/g, "");
+  const ids = new Set(insts.map((i) => i.id));
+  let id = base;
+  for (let n = 2; ids.has(id); n++) id = base + "-" + n;
+  await c.request("instances.create", { instance: { id, name: id + " (simulated)", type: ref,
+    address: { board, pad, sad: 0 }, notes: "Simulated from " + ref + " on board " + board } });
+  toast("Created " + id + ": " + ref + " simulated at " + board + ":" + pad, "ok", 6000);
+  location.hash = "#/i/" + encodeURIComponent(id);
+}
 
 function field(label, input, help) {
   return h("label", { class: "field" }, h("span", { class: "flabel" }, label), input,
@@ -190,8 +213,10 @@ export class TypesView {
       const types = (await this.app.client.request("types.list")).types;
       clear(this.el).append(h("div", { class: "card" },
         h("div", { class: "card-head" }, h("h2", null, "Device types"), h("span", { class: "spacer" }),
-          h("a", { class: "button", href: "#/types/new" }, "New type…")),
-        h("p", { class: "muted small" }, "A type describes an instrument's controls, readouts and actions. Published versions never change; edits are saved as a new version."),
+          h("a", { class: "button primary", href: "#/types/wizard", title: "Step by step from the manual to a new type" }, "New type (wizard)…"),
+          h("a", { class: "button", href: "#/types/new", title: "Start from an existing type's YAML" }, "New type (YAML)…")),
+        h("p", { class: "muted small" }, "A type describes an instrument's controls, readouts and actions. Published versions never change; edits are saved as a new version. ",
+          "To add an instrument, see ", docRef("adding-a-device.md", "Adding a device"), "; every key is in ", docRef("device-type-format.md", "Device type format"), "."),
         h("table", { class: "grid" },
           h("thead", null, h("tr", null, ["Type", "Title", "Latest", "Versions", ""].map((x) => h("th", null, x)))),
           h("tbody", null, types.map((t) => h("tr", null,
@@ -229,6 +254,10 @@ export class TypesView {
         h("div", { class: "card-head" }, h("h2", null, m.title || m.type), h("span", { class: "spacer" }),
           list && list.versions.length > 1 ? h("select", { onchange: (e) => { location.hash = "#/types/" + encodeURIComponent(m.type + "@" + e.target.value); } },
             list.versions.slice().reverse().map((v) => h("option", { value: v, selected: v === m.version }, "version " + v))) : "",
+          h("button", { title: "Set every control, read every readout and run every action on a simulated instrument built from this type",
+            onclick: (e) => this.runTest(e.target, { type: m.ref }) }, "Test in simulator"),
+          h("button", { title: "Add an instrument simulated from this type, and open its page",
+            onclick: () => simulateType(this.app, m.ref).catch((e) => toast(errText(e), "error")) }, "Simulate instrument"),
           h("a", { class: "button", href: "#/types/new?from=" + encodeURIComponent(m.ref) }, "Edit as new version…"),
           h("button", { onclick: () => download(m.type + "-" + m.version + ".yaml", r.yaml) }, "Download YAML")),
         h("p", { class: "muted" }, m.ref, " · ", m.manufacturer || "", " ", m.model || "", " · ",
@@ -236,13 +265,33 @@ export class TypesView {
         m.description ? h("p", null, m.description.trim()) : "",
         chans.length ? [h("h3", null, "Channels"), h("p", null, chans.map(([k, d]) => (d.label || k) + " (" + k + ")").join(", "))] : "",
         table("Controls", "controls"), table("Readouts", "readouts"), table("Actions", "actions")),
+      this.reportBox = h("div"),
       h("div", { class: "card" }, h("h2", null, "YAML"), h("pre", { class: "yaml" }, r.yaml)),
       h("div", { class: "card" }, h("h2", null, "History"), historyList(hist)));
   }
 
+  async runTest(button, params) {
+    button.disabled = true;
+    try {
+      const r = await this.app.client.request("types.test", params);
+      clear(this.reportBox).append(reportView(r, "Simulator test" + (r.ref ? " of " + r.ref : "")),
+        h("p", { class: "muted small" }, "The simulator is built from the type itself, so this finds mistakes inside the type ",
+          "(answers it can't parse, values that don't read back, a missing channel select) but not commands that differ ",
+          "from the manual: compare the commands sent with the manual. See ", docRef("simulation-and-testing.md", "Simulation and testing"), "."));
+      this.reportBox.scrollIntoView({ behavior: "smooth", block: "start" });
+    } catch (e) {
+      toast(errText(e), "error");
+    } finally {
+      button.disabled = false;
+    }
+  }
+
   async renderEditor() {
-    const from = new URLSearchParams(location.hash.split("?")[1] || "").get("from") || "generic.scpi";
-    const r = await this.app.client.request("types.get", { type: from, format: "yaml" });
+    const q = new URLSearchParams(location.hash.split("?")[1] || "");
+    let draft = null;
+    try { draft = q.get("draft") ? sessionStorage.getItem(DRAFT) : null; } catch { /* */ }
+    const r = draft ? { yaml: draft, ref: "the wizard's draft" }
+      : await this.app.client.request("types.get", { type: q.get("from") || "generic.scpi", format: "yaml" });
     const text = h("textarea", { class: "yaml-edit mono", spellcheck: "false", rows: 30 }, r.yaml);
     const msgs = h("div", { class: "msgs" });
     const message = h("input", { type: "text", placeholder: "what changed (saved in the history)", class: "wide" });
@@ -267,16 +316,24 @@ export class TypesView {
         clear(msgs).append(h("div", { class: "error" }, h("p", null, errText(e))));
       }
     };
+    const test = async (e) => {
+      const v = await validate();
+      if (v && v.valid) await this.runTest(e.target, { yaml: text.value });
+    };
+    this.reportBox = h("div");
     clear(this.el).append(h("div", { class: "card" },
       h("h2", null, "New type or version"),
       h("p", { class: "muted small" }, "Starting from ", h("span", { class: "mono" }, r.ref),
-        ". Change `type:` for a new type, or keep it and raise `version:` for a new version of this one. ",
-        "See docs/device-type-format.md for every field."),
+        draft ? ". " : ". Change `type:` for a new type, or keep it and raise `version:` for a new version of this one. ",
+        draft ? "" : ["For a new instrument the ", h("a", { href: "#/types/wizard" }, "wizard"), " asks for each part in turn. "],
+        "Every key is described in ", docRef("device-type-format.md", "Device type format"), "; the steps from manual to bench are in ",
+        docRef("adding-a-device.md", "Adding a device"), ". Test in simulator runs the draft without saving it."),
       text, msgs,
       h("div", { class: "btns" }, message,
         h("button", { onclick: validate }, "Validate"),
+        h("button", { onclick: test, title: "Validate, then run the draft against a simulated instrument (nothing is saved)" }, "Test in simulator"),
         h("button", { class: "primary", onclick: save }, "Save"),
-        h("a", { class: "button", href: "#/types" }, "Cancel"))));
+        h("a", { class: "button", href: "#/types" }, "Cancel"))), this.reportBox);
   }
 }
 

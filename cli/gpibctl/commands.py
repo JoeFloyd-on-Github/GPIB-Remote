@@ -25,6 +25,7 @@ EPILOG = """examples:
   gpibctl type show agilent.e3631a             what a type offers
   gpibctl inst create psu2 hp.6632a@1.0.0 6    add an instrument
   gpibctl query 5 "*IDN?"                      raw GPIB
+  gpibctl docs adding                          how to add a new instrument (gpibctl docs lists the guides)
 """
 
 
@@ -184,6 +185,213 @@ def cmd_type_validate(ctx, a):
 def cmd_type_push(ctx, a):
     r = ctx.bench.push_type(_read_file(a.file), a.message)
     ctx.say("%s %s" % ("added" if r["added"] else "unchanged (identical version already stored):", r["ref"]))
+
+
+def print_report(ctx, r, verbose=False):
+    """A types.test / dev.check report: one line per check, then a summary."""
+    if r.get("valid") is False:
+        ctx.say("invalid:")
+        for e in r["errors"]:
+            ctx.say("  " + e)
+        return 1
+    mark = {True: "ok  ", False: "FAIL", None: "skip"}
+    for c in r["checks"]:
+        if c["ok"] is True and not verbose:
+            continue
+        ctx.say("%s %-12s %-28s %s" % (mark[c["ok"]], c["what"], c["key"], c["detail"]))
+        if verbose or c["ok"] is False:
+            for cmd in c.get("commands") or ():
+                ctx.say("       > %s" % cmd)
+    ctx.say("%s: %d passed, %d failed, %d skipped (%.2f s)%s" % (
+        r.get("ref") or r.get("instance"), r["passed"], r["failed"], r["skipped"], r.get("seconds", 0),
+        "" if verbose else "  (-v lists the passed checks and their commands)"))
+    return 0 if r["ok"] else 1
+
+
+def cmd_type_test(ctx, a):
+    import os
+    src = _read_file(a.source) if os.path.exists(a.source) else a.source
+    return print_report(ctx, ctx.bench.test_type(src), a.verbose)
+
+
+def cmd_check(ctx, a):
+    return print_report(ctx, ctx.dev(a.instance).check(readouts=not a.settings_only), a.verbose)
+
+
+def cmd_sim(ctx, a):
+    d = ctx.bench.simulate(a.type, a.id, pad=a.pad)
+    board, pad = d.address
+    ctx.say("created %s: %s simulated at %d:%d" % (d.id, d.type, board, pad))
+    ctx.say("  use it like a real instrument (state, set, menu, check; the web page); remove it with: "
+            "inst delete %s" % d.id)
+
+
+# -- documentation --------------------------------------------------------------------------------
+# The guides in reading order, with the short names `docs` accepts for them.
+GUIDES = (
+    ("adding-a-device.md", ("adding", "add", "new", "workflow"), "from the manual to a tested, deployed device type"),
+    ("device-type-format.md", ("format", "yaml", "type", "reference"), "every key of the type YAML, defaults, validator messages"),
+    ("simulation-and-testing.md", ("simulation", "sim", "testing", "test", "tests"), "the simulator, type tests, simulated instruments, unit tests"),
+    ("devices/README.md", ("devices", "notes"), "manuals and GPIB notes for each instrument"),
+    ("api.md", ("api", "scripts"), "the Python API for test scripts (gpibctl.api)"),
+    ("protocol.md", ("protocol",), "the JSON protocol on TCP port 9000"),
+    ("pi-setup.md", ("pi",), "how the server's Raspberry Pi was built"),
+)
+
+
+def _local_docs():
+    import os
+    here = os.path.dirname(os.path.abspath(__file__))
+    for d in (os.path.join(here, "..", "..", "docs"), os.path.join(here, "..", "docs")):
+        if os.path.isdir(d):
+            return os.path.realpath(d)
+    return None
+
+
+def _not_found(msg):
+    return ServerError({"code": "not_found", "msg": msg})
+
+
+class _Docs:
+    """Documents from the server (they match the software it runs), or from the docs folder next
+    to this CLI when the server can't be reached or `--local` is given."""
+
+    def __init__(self, ctx, local):
+        self.ctx, self.where, self.paths, self.note = ctx, None, None, None
+        if not local:
+            try:
+                self.paths = [d["path"] for d in ctx.bench.docs()]
+                self.where = "server"
+            except (OSError, ServerError) as exc:
+                self.note = "(the server's docs aren't available: %s; these are the local copies)" % exc
+        if self.paths is None:
+            import os
+            root = _local_docs()
+            if root is None:
+                raise _not_found("no documentation: the server's can't be read and there is no docs folder here")
+            self.root, self.where, self.paths = root, "local", []
+            for d, dirs, files in os.walk(root):
+                dirs[:] = sorted(dirs)
+                self.paths += sorted(os.path.relpath(os.path.join(d, n), root).replace(os.sep, "/")
+                                     for n in files if n.endswith(".md"))
+
+    def text(self, path):
+        if self.where == "server":
+            return self.ctx.bench.doc(path)
+        import os
+        with open(os.path.join(self.root, *path.split("/")), encoding="utf-8") as fh:
+            return fh.read()
+
+    def find(self, name):
+        """The document a name means: a path, a short name, or part of one."""
+        n = name.strip().replace("\\", "/").lower()
+        n = n[:-3] if n.endswith(".md") else n
+        for path, aliases, _ in GUIDES:
+            if n in aliases and path in self.paths:
+                return path
+        exact = [p for p in self.paths if p.lower()[:-3] in (n, n + "/readme", "devices/" + n + "/readme")]
+        if exact:
+            return exact[0]
+        hits = [p for p in self.paths if n in p.lower()]
+        if len(hits) == 1:
+            return hits[0]
+        readmes = [p for p in hits if p.lower().endswith("readme.md")]
+        if len(readmes) == 1:
+            return readmes[0]
+        if hits:
+            raise _not_found("'%s' could mean %s" % (name, ", ".join(p[:-3] for p in hits[:12])))
+        raise _not_found("no document '%s' (gpibctl docs lists them)" % name)
+
+
+def _enable_ansi():
+    if sys.platform != "win32":
+        return True
+    try:
+        import ctypes
+        k = ctypes.windll.kernel32
+        h = k.GetStdHandle(-11)
+        mode = ctypes.c_uint32()
+        if not k.GetConsoleMode(h, ctypes.byref(mode)):
+            return False
+        return bool(k.SetConsoleMode(h, mode.value | 4))      # ENABLE_VIRTUAL_TERMINAL_PROCESSING
+    except Exception:                                         # noqa: BLE001  (not a console)
+        return False
+
+
+def cmd_docs(ctx, a):
+    import os
+    import shutil
+    from . import mdterm
+    docs = _Docs(ctx, a.local)
+    tty = ctx.out is sys.stdout and sys.stdout.isatty()
+    size = shutil.get_terminal_size((100, 40))
+    width = a.width or (min(size.columns, 110) - 1 if tty else 100)
+    note = [docs.note] if docs.note else []
+    if a.find:
+        words = a.find.lower()
+        found = 0
+        for path in docs.paths:
+            heading = ""
+            fence = False
+            for line in docs.text(path).split("\n"):
+                if line.lstrip().startswith("```"):
+                    fence = not fence
+                if line.startswith("#") and not fence:
+                    heading = line.lstrip("#").strip()
+                if words in line.lower():
+                    found += 1
+                    where = path[:-3] + (" " + mdterm.slug(heading) if heading else "")
+                    ctx.say("%s: %s" % (where, line.strip()[:max(20, width - len(where) - 2)]))
+        if not found:
+            ctx.say("'%s' isn't in any document" % a.find)
+        for n in note:
+            ctx.say(n)
+        return 0 if found else 1
+    if not a.name:
+        ctx.say("Documentation (%s):" % ("from the server" if docs.where == "server" else "local copies"))
+        listed = set()
+        for path, aliases, what in GUIDES:
+            if path in docs.paths:
+                listed.add(path)
+                ctx.say("  %-12s %s" % (aliases[0], what))
+        notes = sorted({p.split("/")[1] for p in docs.paths if p.startswith("devices/") and p.count("/") >= 2})
+        others = [p[:-3] for p in docs.paths if p not in listed and not p.startswith("devices/")]
+        if notes:
+            ctx.say("  device notes: " + ", ".join(notes))
+        if others:
+            ctx.say("  other: " + ", ".join(others))
+        ctx.say("")
+        ctx.say("gpibctl docs NAME [SECTION]   show one; SECTION is a number, an anchor or words of a heading")
+        ctx.say("gpibctl docs NAME --toc       list its sections")
+        ctx.say("gpibctl docs --find TEXT      search them all")
+        for n in note:
+            ctx.say(n)
+        return 0
+    path = docs.find(a.name)
+    md = docs.text(path)
+    if a.toc:
+        for level, title, anchor in mdterm.headings(md):
+            if level > 1:
+                ctx.say("%s%-*s  %s" % ("  " * (level - 2), 60 - 2 * (level - 2), title, anchor))
+        return 0
+    if a.section:
+        part = mdterm.section(md, " ".join(a.section))
+        if part is None:
+            raise _not_found("no section '%s' in %s (gpibctl docs %s --toc lists them)" % (
+                " ".join(a.section), path[:-3], a.name))
+        md = part
+    if a.raw:
+        ctx.out.write(md if md.endswith("\n") else md + "\n")
+        return 0
+    page = tty and not a.no_pager and md.count("\n") > size.lines
+    color = tty and not os.environ.get("NO_COLOR") and not (page and sys.platform == "win32") and _enable_ansi()
+    text = mdterm.render(md, width, color) + "".join("\n" + n + "\n" for n in note)
+    if page and text.count("\n") > size.lines:
+        import pydoc
+        pydoc.pager(text)
+    else:
+        ctx.out.write(text)
+    return 0
 
 
 def cmd_history(ctx, commits):
@@ -560,7 +768,26 @@ def build_parser(prog="gpibctl", with_connection=True):
     sp.add_argument("instance")
     add("locks", cmd_locks, "list held locks")
 
-    sp = add("type", None, "device types: show, yaml, validate, push, history")
+    sp = add("check", cmd_check, "read-only check of an instrument against its type (nothing is set)")
+    sp.add_argument("instance")
+    sp.add_argument("--settings-only", action="store_true", help="identify and read back settings; no readouts")
+    sp.add_argument("-v", "--verbose", action="store_true", help="list every check")
+    sp = add("sim", cmd_sim, "add an instrument simulated from a type, on the server's simulated board")
+    sp.add_argument("type", help="type, or type@version (default: latest)")
+    sp.add_argument("id", nargs="?", help="instance id (default sim-<model>)")
+    sp.add_argument("--pad", type=int, help="address on the simulated board (default: the first free one)")
+
+    sp = add("docs", cmd_docs, "read the documentation: adding a device, the type format, testing, the API")
+    sp.add_argument("name", nargs="?", help="a document: adding, format, sim, api, protocol, devices, or a device's notes (hp-3457a)")
+    sp.add_argument("section", nargs="*", help="only this section: its number (8), anchor (enum-options) or words of its heading")
+    sp.add_argument("--toc", action="store_true", help="list the document's sections")
+    sp.add_argument("--find", metavar="TEXT", help="search every document for TEXT")
+    sp.add_argument("--raw", action="store_true", help="print the Markdown as it is")
+    sp.add_argument("--width", type=int, help="wrap to this many columns (default: the terminal's)")
+    sp.add_argument("--no-pager", action="store_true", help="don't page long output")
+    sp.add_argument("--local", action="store_true", help="read the docs folder next to this CLI, not the server's")
+
+    sp = add("type", None, "device types: show, yaml, validate, test, push, history")
     tsub = sp.add_subparsers(dest="sub", metavar="SUBCOMMAND", parser_class=Parser)
     tsub.required = True
     t = tsub.add_parser("show", help="controls, readouts and actions of a type")
@@ -573,6 +800,10 @@ def build_parser(prog="gpibctl", with_connection=True):
     t = tsub.add_parser("validate", help="check a type file without storing it")
     t.add_argument("file")
     t.set_defaults(fn=cmd_type_validate)
+    t = tsub.add_parser("test", help="run a type (a file or a stored type) against a simulated instrument")
+    t.add_argument("source", metavar="FILE|TYPE")
+    t.add_argument("-v", "--verbose", action="store_true", help="list every check and the commands sent")
+    t.set_defaults(fn=cmd_type_test)
     t = tsub.add_parser("push", help="store a new type (or new version) on the server")
     t.add_argument("file")
     t.add_argument("-m", "--message")

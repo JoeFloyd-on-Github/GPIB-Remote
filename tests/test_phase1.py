@@ -21,6 +21,8 @@ sys.path[:0] = [os.path.join(ROOT, "server"), os.path.join(ROOT, "cli")]
 
 from gpibremote import config                                     # noqa: E402
 from gpibremote.__main__ import make_bus                          # noqa: E402
+from gpibremote.backends.sim import SimBackend                    # noqa: E402
+from gpibremote.bus import Bus                                    # noqa: E402
 from gpibremote.devicetypes import DeviceType, validate           # noqa: E402
 from gpibremote.protocol import Dispatcher                        # noqa: E402
 from gpibremote.registry import Registry                          # noqa: E402
@@ -40,7 +42,9 @@ PSU = {"id": "bench-psu", "name": "Bench PSU", "type": "agilent.e3631a@1.0.0", "
 class Stack:
     """The whole server (registry, sim bus, runtimes, TCP) on its own event-loop thread."""
 
-    def __init__(self, data_dir, lock_idle=900.0):
+    def __init__(self, data_dir, lock_idle=900.0, sim_board=None):
+        """sim_board: also a simulated board with that number (instances there get an instrument
+        simulated from their type), as the server's config sim_board gives."""
         self.loop = asyncio.new_event_loop()
         ready = threading.Event()
 
@@ -52,8 +56,11 @@ class Stack:
                 self.registry.load()
                 self.bus = make_bus({"board": 0, "backend": "sim"}, self.registry)
                 self.hub = Hub()
-                self.manager = Manager(self.registry, {0: self.bus}, self.hub, lock_idle)
-                d = Dispatcher({0: self.bus}, self.registry, self.manager, self.hub)
+                self.buses = {0: self.bus}
+                if sim_board is not None:
+                    self.buses[sim_board] = Bus(SimBackend(sim_board, {}, virtual=True))
+                self.manager = Manager(self.registry, self.buses, self.hub, lock_idle)
+                d = Dispatcher(self.buses, self.registry, self.manager, self.hub)
                 self.server = await serve(d, "127.0.0.1", 0, self.hub, self.manager)
                 self.manager.start()
                 self.port = self.server.sockets[0].getsockname()[1]
@@ -87,7 +94,8 @@ class Stack:
         self.loop.call_soon_threadsafe(self.loop.stop)
         self.thread.join(10)
         self.loop.close()
-        self.bus.close()
+        for bus in self.buses.values():
+            bus.close()
 
 
 class Phase1(unittest.TestCase):

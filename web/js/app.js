@@ -5,6 +5,8 @@ import { Client } from "./client.js";
 import { h, clear, toast, lockText, errText } from "./util.js";
 import { InstrumentView } from "./instrument.js";
 import { InstanceEditor, TypesView, RawView, ServerView } from "./admin.js";
+import { DocsView } from "./docs.js";
+import { TypeWizard } from "./wizard.js";
 
 const MAX_HISTORY = 20000;
 
@@ -147,13 +149,16 @@ class App {
     if (parts[0] === "i" && parts[1] && parts[2] === "edit") view = new InstanceEditor(this, parts[1]);
     else if (parts[0] === "i" && parts[1]) view = new InstrumentView(this, parts[1]);
     else if (parts[0] === "new") view = new InstanceEditor(this, null);
+    else if (parts[0] === "types" && parts[1] === "wizard") view = new TypeWizard(this);
     else if (parts[0] === "types") view = new TypesView(this, parts[1] || null);
     else if (parts[0] === "raw") view = new RawView(this);
     else if (parts[0] === "server") view = new ServerView(this);
+    else if (parts[0] === "docs") view = new DocsView(this, parts.slice(1).join("/"));
     else view = this.home();
     this.view = view;
     clear(document.getElementById("main")).appendChild(view.el);
-    const nav = parts[0] === "types" ? "types" : parts[0] === "raw" ? "raw" : parts[0] === "server" ? "server" : "instruments";
+    if (parts[0] !== "docs") document.title = "GPIB-Remote";
+    const nav = ["types", "raw", "server", "docs"].includes(parts[0]) ? parts[0] : "instruments";
     document.querySelectorAll("[data-nav]").forEach((a) => a.classList.toggle("cur", a.dataset.nav === nav));
     this.renderList();
   }

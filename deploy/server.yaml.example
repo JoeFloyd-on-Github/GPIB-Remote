@@ -22,6 +22,10 @@ boards:
   #   backend: sim
   #   instruments: {5: agilent.e3631a, 6: hp.6632a, 22: hp.3457a}
 
+# A simulated board beside the real ones: an instrument created on it gets a simulator built
+# from its type (web: Simulate instrument; CLI: gpibctl sim TYPE). null turns it off.
+sim_board: 9
+
 # Instances and types added at run time. A local git repository (branch device-data); every
 # change is a commit. The server never contacts GitHub: copy the history there from a PC with
 # scripts/save_device_data.py.

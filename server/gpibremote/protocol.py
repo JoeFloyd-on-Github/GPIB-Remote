@@ -9,6 +9,8 @@ Events:   {"event": "reading", ...}  (no id)
 import asyncio
 import base64
 import logging
+import os
+import re
 import socket
 import time
 
@@ -20,6 +22,21 @@ from .runtime import DeviceError
 
 audit = logging.getLogger("gpibremote.audit")
 log = logging.getLogger(__name__)
+
+# The repository's docs/ folder, which docs.list and docs.get serve (as the web server does).
+DOCS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "docs")
+_DOC_PATH = re.compile(r"^[A-Za-z0-9_\-]+(/[A-Za-z0-9_\-]+)*\.md$")
+
+
+def _doc_title(full):
+    try:
+        with open(full, encoding="utf-8") as fh:
+            for line in fh:
+                if line.startswith("# "):
+                    return line[2:].strip()
+    except OSError:
+        pass
+    return ""
 
 
 class ProtocolError(Exception):
@@ -88,6 +105,7 @@ class Dispatcher:
         self.manager = manager
         self.hub = hub
         self.started = time.time()
+        self.docs_dir = DOCS_DIR
 
     def _bus(self, req):
         board = req.get("board", 0)
@@ -172,6 +190,28 @@ class Dispatcher:
                                  "client": s.client, "transport": s.transport} for s in self.hub.sessions]
         return info
 
+    # -- documentation ------------------------------------------------------
+    async def op_docs_list(self, session, req):
+        """Every Markdown file in the docs folder, with its title."""
+        root = os.path.realpath(self.docs_dir)
+        docs = []
+        for d, dirs, files in os.walk(root):
+            dirs[:] = sorted(x for x in dirs if not x.startswith("."))
+            for n in sorted(files):
+                if n.endswith(".md"):
+                    rel = os.path.relpath(os.path.join(d, n), root).replace(os.sep, "/")
+                    docs.append({"path": rel, "title": _doc_title(os.path.join(d, n))})
+        return {"docs": docs}
+
+    async def op_docs_get(self, session, req):
+        path = _str(req, "path")
+        root = os.path.realpath(self.docs_dir)
+        full = os.path.realpath(os.path.join(root, *path.split("/")))
+        if not _DOC_PATH.match(path) or not full.startswith(root + os.sep) or not os.path.isfile(full):
+            raise ProtocolError("not_found", "no document %s" % path)
+        with open(full, encoding="utf-8") as fh:
+            return {"path": path, "text": fh.read()}
+
     # -- types --------------------------------------------------------------
     async def op_types_list(self, session, req):
         self._need_registry()
@@ -197,6 +237,21 @@ class Dispatcher:
             return {"valid": False, "errors": exc.errors}
         exists = t.version in self.registry.types.get(t.name, {})
         return {"valid": True, "errors": [], "ref": t.ref, "exists": exists}
+
+    async def op_types_test(self, session, req):
+        """Run a type (stored, or a draft's YAML) against a simulated instrument built from it."""
+        self._need_registry()
+        from .devicetypes import DeviceType
+        from . import typetest
+        if req.get("yaml") is not None:
+            try:
+                t = DeviceType(_str(req, "yaml"))
+            except TypeError_ as exc:
+                return {"valid": False, "errors": exc.errors}
+        else:
+            t = self.registry.get_type(_str(req, "type"), req.get("version"))
+        audit.info("%s tested type %s in the simulator", session, t.ref)
+        return dict(await typetest.simulate(t), valid=True, errors=[])
 
     async def op_types_put(self, session, req):
         self._need_registry()
@@ -291,6 +346,14 @@ class Dispatcher:
         rt = self._rt(req)
         await rt.refresh()
         return {"state": rt.state()}
+
+    async def op_dev_check(self, session, req):
+        """Read-only check of an instrument: identify, read back settings, take each readout."""
+        from . import typetest
+        rt = self._rt(req)
+        rt.check_control(session)       # many queries: not while someone else has control
+        audit.info("%s checked %s", session, rt.id)
+        return await typetest.check(rt, readouts=req.get("readouts", True) is not False)
 
     async def op_dev_lock(self, session, req):
         rt = self._rt(req)

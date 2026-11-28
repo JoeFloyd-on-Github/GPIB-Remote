@@ -112,6 +112,9 @@ class TypeSimInstrument:
         sets = [(name, d, _template_regex(d["set"])) for name, d in dtype.controls.items()]
         self._sets = sorted(sets, key=lambda s: -len(re.sub(r"\{[^}]*\}", "", s[1]["set"])))
         self._select = _template_regex(dtype.channel_select) if dtype.channel_select else None
+        # action commands as sent, for each channel of a per-channel action ({channel.n} filled in)
+        self._action_cmds = {dtype.render(c, ch).upper() for a in dtype.actions.values() for c in a["send"]
+                             for ch in (list(dtype.channels) if a.get("per_channel") else [None])}
 
     def _default(self, d, ch):
         kind = d.get("kind")
@@ -231,8 +234,7 @@ class TypeSimInstrument:
                 if m and m.group("channel").upper() in {c.upper() for c in self.t.channels}:
                     self.channel = next(c for c in self.t.channels if c.upper() == m.group("channel").upper())
                     continue
-            if any(cmd.upper() == c.upper() for a in self.t.actions.values() for c in a["send"]) \
-                    or any(cmd.upper() == c.upper() for c in self.t.init):
+            if cmd.upper() in self._action_cmds or any(cmd.upper() == c.upper() for c in self.t.init):
                 continue
             if not self._set(cmd):
                 self.errors.append('-113,"Undefined header"' if "," in (self.t.error_none or ",") else "1")
@@ -280,10 +282,32 @@ class TypeSimInstrument:
 class SimBackend(Backend):
     name = "sim"
 
-    def __init__(self, board=0, instruments=None):
+    def __init__(self, board=0, instruments=None, virtual=False):
         super().__init__(board)
         self.instruments = dict(instruments) if instruments is not None else {5: e3631a()}
+        self.virtual = virtual      # the server's simulated board (config sim_board), beside real ones
         self._lock = threading.Lock()
+
+    def info(self):
+        return dict(super().info(), virtual=self.virtual)
+
+    def place(self, pad, dtype):
+        """Put a simulated instrument built from dtype at pad, for an instance there. Instruments
+        the configuration named stay; one placed earlier for another type version is replaced.
+        Only on the virtual board: on a simulated bench an empty address stays empty (offline)."""
+        if not self.virtual:
+            return
+        with self._lock:
+            old = self.instruments.get(pad)
+            if old is None or (getattr(old, "placed", False) and old.t.ref != dtype.ref):
+                inst = TypeSimInstrument(dtype)
+                inst.placed = True
+                self.instruments[pad] = inst
+
+    def unplace(self, pad):
+        with self._lock:
+            if getattr(self.instruments.get(pad), "placed", False):
+                del self.instruments[pad]
 
     def _inst(self, pad):
         inst = self.instruments.get(pad)

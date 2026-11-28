@@ -56,6 +56,11 @@ used by convention if its keys have the usual names.
 | `remove(id)` | Delete a configuration (history stays). |
 | `types()`, `type_model(ref)`, `type_ref(name)` | Device types, one type's full model, a name's latest `type@version`. |
 | `type_yaml(ref)`, `validate_type(text)`, `push_type(text, message)`, `type_history(type=None, limit=30)` | Type files: read, check, store a new type or version, history. |
+| `test_type(source)` | Run a type against a simulated instrument built from it: `source` is a ref (`"hp.3457a@1.3.1"`) or a draft's YAML text (not stored). Returns the report (`ok`, `passed`, `failed`, `skipped`, `checks`). |
+| `simulate(type, id=None, name=None, pad=None)` | Add an instrument simulated from a type on the server's simulated board (normally 9) and return its handle. Default id `sim-<model>`, first free address. |
+| `docs()` | The server's documentation: `[{path, title}]`. |
+| `doc(path)` | One document's Markdown text, e.g. `doc("adding-a-device.md")`. |
+| `sim_board()` | The simulated board's number, or None. |
 | `raw(pad, board=0)` | A `RawDevice`. |
 | `supply(id, channel=None)`, `meter(id)`, `thermometer(id, thermocouple=None, cjc=None)` | Role views. |
 | `request(op, **params)` | Any protocol operation directly. |
@@ -77,6 +82,7 @@ used by convention if its keys have the usual names.
 | `state()`, `snapshot()`, `refresh()` | Last known values; the same with the type and live status; read every setting back. |
 | `subscribe()`, `unsubscribe()` | Receive this instrument's readings and changes as events (`Bench.events`, `wait_event`). |
 | `identify()` | `{probe, response, match}`: is the right instrument at the address? |
+| `check(readouts=True)` | Read-only check against the type: identify, read back every readable setting, take each readout once, read the error queue. Nothing is set. Returns the same report as `Bench.test_type`. |
 | `lock(reason="", force=False)`, `unlock()`, `lock_holder()` | Exclusive control. `with dev.lock("why"):` releases at the end; the returned object's `info` is the lock. Others can still watch. `force` breaks someone else's lock (they are told why). |
 | `update(revision=None, **changes)` | Change the stored configuration: `name`, `notes`, `overrides`, `safe_state`, `poll_mode`, `restore`, `type`, `address`. Kept in the instance's history. With `revision`, refused (`conflict`) if someone changed it since. |
 | `set_limit(key, lo, hi)` | Narrow a control's range for everyone (e.g. a fixture's voltage cap). |

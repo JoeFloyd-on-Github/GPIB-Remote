@@ -1,78 +1,323 @@
-# Device type format (schema 1)
+# Device type format (schema 1): reference
 
-A device type is one YAML file describing an instrument model: how to talk to it, its
-controls (settings), readouts (measurements), actions, and how clients should present it.
-Built-in types live in `devices/types/<type>/<version>.yaml`; types added at run time are
-stored by the server in its data directory under the same layout.
+A **device type** is one YAML file that describes an instrument model:
+- how to talk to it;
+- its **controls** (settings);
+- its **readouts** (measurements);
+- its **actions** (commands with no value);
+- how clients present it;
+- how the simulator imitates it.
 
-Examples: [`agilent.e3631a`](../devices/types/agilent.e3631a/1.0.0.yaml) (SCPI, channels),
-[`hp.6632a`](../devices/types/hp.6632a/1.0.0.yaml) (pre-SCPI, readable settings),
-[`hp.3457a`](../devices/types/hp.3457a/1.0.0.yaml) (pre-SCPI, settings not readable),
-[`hp.8714es`](../devices/types/hp.8714es/1.0.0.yaml) (channels numbered in the commands),
-[`generic.talk-meter`](../devices/types/generic.talk-meter/1.0.0.yaml) (sends nothing, only reads).
+An **instance** is one physical instrument at a GPIB address that uses a type. One type can
+serve many instances.
 
-Check a file without storing it: `types.validate` (protocol) returns every problem with its path.
+This page lists every key the server accepts, what it does, its default, and what the
+validator checks. To learn the steps of adding an instrument (manual to type to tests to bench
+to deployment), read [adding-a-device.md](adding-a-device.md) first. The simulator and the
+tests are described in [simulation-and-testing.md](simulation-and-testing.md).
 
-## Identity and versioning
+**Examples in the repository:**
+
+| Type | What it shows |
+|---|---|
+| [`generic.scpi`](../devices/types/generic.scpi/1.0.0.yaml) | The smallest useful type: readouts and actions only |
+| [`agilent.e3631a`](../devices/types/agilent.e3631a/1.1.0.yaml) | SCPI, channels selected with a command, roles, safe_off |
+| [`hp.6632a`](../devices/types/hp.6632a/1.4.0.yaml) | Pre-SCPI supply: settings inferred from a status register, decoded status bits, error codes |
+| [`hp.3455a`](../devices/types/hp.3455a/1.0.0.yaml) | Settings that can only be read back as status bytes (`readback`), `restore` |
+| [`hp.3456a`](../devices/types/hp.3456a/1.0.0.yaml) | Enum tokens that are codes (`S1F4`), registers |
+| [`hp.3457a`](../devices/types/hp.3457a/1.3.1.yaml) | Numeric enum options, extra-digit `add`, `overload`, the `accuracy` uncertainty readout |
+| [`hp.8714es`](../devices/types/hp.8714es/1.3.0.yaml) | Channels numbered in the commands, binary traces, `complete`/`wait`, `display` |
+| [`generic.talk-meter`](../devices/types/generic.talk-meter/1.0.0.yaml) | Talk-only instrument: sends nothing, just reads |
+
+## Contents
+
+1. [Where type files live](#1-where-type-files-live)
+2. [YAML rules that catch people out](#2-yaml-rules-that-catch-people-out)
+3. [Top-level keys](#3-top-level-keys)
+4. [Identity and versioning](#4-identity-and-versioning)
+5. [Talking to the instrument](#5-talking-to-the-instrument): `connection`, `identify`, `errors`, `complete`, `init`, `safe_off`
+6. [Command templates](#6-command-templates)
+7. [Channels](#7-channels)
+8. [Controls](#8-controls)
+9. [Parsing responses](#9-parsing-responses)
+10. [Readouts](#10-readouts)
+11. [Settings decoded from status readouts](#11-settings-decoded-from-status-readouts): `infer`, `readback`, `decode`
+12. [Uncertainty from the specifications](#12-uncertainty-from-the-specifications): `accuracy`
+13. [Actions](#13-actions)
+14. [Restoring settings](#14-restoring-settings)
+15. [Presentation](#15-presentation): `menu`, `display`, labels
+16. [Roles (for test scripts)](#16-roles-for-test-scripts)
+17. [Simulation](#17-simulation): `sim`
+18. [What happens on the bus](#18-what-happens-on-the-bus)
+19. [Validator messages](#19-validator-messages)
+
+---
+
+## 1. Where type files live
+
+- **Built-in types:** `devices/types/<type>/<version>.yaml` in this repository. They ship with
+  the server and change only by deploying.
+  - The folder name must equal `type:`, and the file name must equal `version:` plus `.yaml`.
+    Otherwise the server skips the file and logs `file must be <type>/<version>.yaml`.
+- **Types added at run time:** stored through `types.put` (the web client's **Types > New
+  type**, or `gpibctl type push FILE`).
+  - The server keeps them in its data directory under the same layout (`<data_dir>/types/...`).
+  - Each one is a commit on the data repository's `device-data` branch.
+- **Loading:** at start-up the server loads the built-ins first, then the data directory. A
+  data-directory file with the same type and version as a built-in must be byte-for-byte
+  identical. Otherwise it is skipped with `conflicts with the built-in <ref>`.
+- **Published versions never change.** `types.put` refuses different content under an existing
+  version (`conflict`). To change a type, raise its version (section 4).
+
+## 2. YAML rules that catch people out
+
+The server reads the file with PyYAML (YAML 1.1). These are the mistakes that have happened in
+this project, or that are easy to make:
+
+| Write | Not | Why |
+|---|---|---|
+| `version: '1.0.0'` | `version: 1.0` | The version must be a string with three numbers. |
+| `'on'`, `'off'`, `'yes'`, `'no'` as keys or values | `on: ON` | YAML 1.1 reads unquoted on/off/yes/no as true/false. |
+| `overload: 1.0e+38` | `1.0e38` | Without a sign in the exponent YAML reads it as text. |
+| `'10'`, `'0.1'` as enum option names | `10:` | Option names are text; a bare number key becomes a number. Quote them, so the names stay as written (`'0.0005'`, not `0.0005`, which prints as `5e-04`). |
+| `{label: 'Pass/fail (limits L, U)', token: '1'}` | `{label: Pass/fail (limits L, U), token: '1'}` | In a flow mapping `{...}` a comma ends the value, so the unquoted label is cut at the comma and the rest becomes a stray key. `hp.3456a` 1.0.0 has two labels cut like this. Quote any value with `,`, `:` or `#` in it, or use block style. |
+| `query: 'MEAS:VOLT?'` | `query: MEAS:VOLT?` | Plain scalars usually survive a `:` with no space after it, but quoting every command is safer. |
+| `match: '^\+?0,'` (single quotes) | `"^\+?0,"` | In double quotes `\+` is an escape error. Use single quotes for regular expressions; double quotes only for control characters such as `"\n"`. |
+| `set: 'FORM {{ASCII}}'` | `'FORM {ASCII}'` | Commands are Python format strings: a literal brace is doubled (section 6). |
+| `x: 'a # b'` | `x: a # b` | ` #` starts a comment. |
+
+**Unknown keys inside an item are ignored.** The validator rejects unknown keys at the top
+level, in `accuracy`, `display`, `roles`, `add`, `decode` and the decoding cases. It does not
+check the keys of a control, readout, action, enum option or `sim` entry. A misspelt key there
+(`per_chanel: true`, `pol: 2s`) is silently ignored. Check the item in `gpibctl type show` or
+on the web page after saving.
+
+## 3. Top-level keys
+
+The validator accepts only these keys. Anything else is `unknown top-level key`.
+
+| Key | Required | Type | Section |
+|---|---|---|---|
+| `schema` | yes | `1` | 4 |
+| `type` | yes | string | 4 |
+| `version` | yes | quoted string `'X.Y.Z'` | 4 |
+| `title` | no (default: the type name) | string | 4 |
+| `manufacturer`, `model`, `description` | no | string | 4 |
+| `references`, `notes` | no | string or list of strings | 4 |
+| `verified` | no (default false) | bool | 4 |
+| `connection` | no | mapping | 5 |
+| `identify` | no | mapping | 5 |
+| `errors` | no | mapping | 5 |
+| `complete` | no | mapping | 5 |
+| `init` | no | list of commands | 5 |
+| `safe_off` | no | list of commands | 5 |
+| `channels` | no | mapping | 7 |
+| `controls` | no | mapping name to control | 8 |
+| `readouts` | no | mapping name to readout | 10 |
+| `actions` | no | mapping name to action | 13 |
+| `restore` | no (default false) | bool | 14 |
+| `menu` | no | list | 15 |
+| `panel` | no | anything (reserved for a future web front panel; not checked or used) | 15 |
+| `display` | no | mapping | 15 |
+| `roles` | no | mapping | 16 |
+| `sim` | no | mapping | 17 |
+
+A minimal valid file is just `schema`, `type` and `version`. A useful one has at least an
+`identify` probe and one readout.
+
+**Names:** controls, readouts and actions share one namespace.
+- **Rules:** a name is used once across all three, and matches `^[A-Za-z][A-Za-z0-9_]*$`
+  (letters, digits and `_`, starting with a letter).
+- **Style:** use lowercase `snake_case`.
+- **Usual names:** use them where they fit (`voltage`, `current`, `output`, `v_meas`, `i_meas`,
+  `function`, `range`, `autorange`, `nplc`, `reading`). The test-script API finds those
+  without roles (section 16).
+
+## 4. Identity and versioning
+
+```yaml
+schema: 1
+type: hp.3457a
+version: '1.3.1'
+title: HP 3457A 7.5-Digit Multimeter
+manufacturer: Hewlett-Packard
+model: 3457A
+verified: false
+description: >
+  One paragraph for users: what the instrument is and anything surprising about the type
+  (which settings can't be read back, what a reading does to the instrument).
+references:
+  - HP 3457A Operating Manual, part 03457-90003, May 1986 (docs/devices/hp-3457a/manuals)
+notes: >
+  Change notes, newest first: what each version added or fixed.
+```
 
 | Key | Meaning |
 |---|---|
-| `schema` | Always `1` |
-| `type` | Lowercase dotted name, `vendor.model` (e.g. `hp.3457a`) |
-| `version` | Quoted semantic version, `'1.0.0'`. A published version never changes: edit by raising it (patch: fixes; minor: additions; major: incompatible changes) |
-| `title`, `manufacturer`, `model`, `description`, `references`, `notes` | Text for people |
-| `verified` | `true` once the type has been exercised on a real instrument |
+| `schema` | Always `1`. |
+| `type` | Lowercase dotted name `vendor.model`, matching `^[a-z0-9][a-z0-9_-]*(\.[a-z0-9][a-z0-9_-]*)+$`, e.g. `hp.3457a`, `agilent.e3631a`, `generic.scpi`. |
+| `version` | Quoted semantic version `'MAJOR.MINOR.PATCH'`. |
+| `title` | Shown in lists and page heads. |
+| `manufacturer`, `model` | Shown to clients. |
+| `description` | Shown at the top of the instrument page (web) and by `gpibctl type show`. |
+| `references` | The manuals used: title, part number, date, and where the copy is kept. |
+| `notes` | For maintainers: the change history between versions, quirks found on the bench. |
+| `verified` | `true` once the type has been exercised on a real instrument. The web page shows an "unverified type" badge while it is false. |
 
-Instances name the exact version they use (`agilent.e3631a@1.0.0`).
+Instances name an exact version (`hp.3457a@1.3.1`). An instance uses a new version only when
+someone moves it there:
+- web: the instance's **Edit**, then **Version**;
+- CLI: `gpibctl inst update ID --type hp.3457a@1.3.1`;
+- API: `dev.update(type=...)`.
 
-## Talking to the instrument
+**Which part of the version to raise:**
+- **Patch** (`1.3.0` to `1.3.1`): fixes and tuning that don't add or remove keys, e.g. a longer
+  timeout or a corrected regex.
+- **Minor** (`1.2.0` to `1.3.0`): additions, e.g. a new readout, a `get` on a control that had
+  none, or `roles`. Instances on the old version keep working.
+- **Major** (`1.x` to `2.0.0`): incompatible changes, e.g. renaming or removing a control,
+  changing an enum's option names, or changing channel names. Saved instance limits, poll
+  overrides and remembered settings refer to the old names.
+
+## 5. Talking to the instrument
+
+### `connection`
 
 ```yaml
 connection:
-  eos: "\n"              # byte that ends a response; null = end on EOI only
-  write_termination: "\n"
-  timeout: 3s            # per bus operation; also 500ms, 1min, or a number of seconds
-  delay: 0               # pause between commands in one operation (slow instruments)
-identify:
-  probe: '*IDN?'         # safe query that identifies the model; null if there is none
-  match: '^HEWLETT-PACKARD,E3631A,'   # regex the answer must match
-errors:
-  query: 'SYST:ERR?'     # error-queue query
-  none: '^\+?0,'         # regex for "no error"
-  check_after_set: true  # empty the queue before every set, read it after; an error fails the set
-  codes: {42: voltage out of range}   # optional: meanings added to reported errors
-complete:                # optional: a query the instrument answers once its commands have finished
-  query: '*OPC?'
-  timeout: 30s           # how long a wait may take (default 30 s)
-init: ['END ALWAYS']     # sent once before the first command after the server starts
-safe_off: ['OUTP OFF']   # sent when an instance's safe_state asks for outputs off
+  eos: "\n"               # byte that ends a response; null = end on EOI only
+  write_termination: "\n" # appended to every command sent
+  timeout: 3s             # per bus operation
+  delay: 0                # pause between the commands of one operation
 ```
 
-Older HP-IB instruments may misread characters they don't expect, so give them a probe they
-understand (`ID?`) or `probe: null`.
+| Key | Default | Meaning |
+|---|---|---|
+| `eos` | `"\n"` | End-of-string byte: a read stops when it arrives (or on EOI). A string of 1 or 2 characters, or `null` for EOI only. Only the **last** character is used, so `"\r\n"` ends reads on `\n`. Use `null` for instruments that never send a terminator but do assert EOI. |
+| `write_termination` | `"\n"` | Added to the end of every command written. Use `"\r\n"` for instruments that want CR LF, and `""` or `null` for none. |
+| `timeout` | `3s` | Longest wait for one bus operation (all the steps of one get, set or action, see section 18). Write `3s`, `500ms`, `1min` or a number of seconds. Make it longer than the slowest reading: the 3457A needs `30s` at NPLC 100. |
+| `delay` | `0` | Pause between the commands of one operation, for instruments that lose commands sent back to back. Same units as `timeout`. |
 
-`wait: true` on a control or an action sends the `complete` query after it and waits for the
-answer, in the same bus operation, before the setting is read back. Use it for *overlapped*
-commands, which an instrument keeps working on after it has taken the next command (the 8714ES
-frequency, points, IF bandwidth, averaging and its single sweep). The bus is busy while it waits,
-so keep the timeout to what the slowest command needs.
+### `identify`
 
-## Channels
+```yaml
+identify:
+  probe: '*IDN?'                     # a safe query that identifies the model
+  match: '^HEWLETT-PACKARD,E3631A,'  # regular expression the answer must match
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `probe` | none | Sent by `instances.identify`, and on `instances.create` unless `verify` is false. `null` or absent: the instrument can't be identified (talk-only meters). |
+| `match` | none | Regular expression (Python `re.search`) the probe's answer must match. The validator checks that it compiles. |
+
+Pre-SCPI instruments may misread `*IDN?` and show an error or change mode. Give them a probe
+from their own manual (`ID?` on the 3457A) or `probe: null`.
+
+### `errors`
+
+```yaml
+errors:
+  query: 'SYST:ERR?'     # reads one error from the instrument's error queue
+  none: '^\+?0,'         # regular expression for "no error"
+  check_after_set: true  # check the queue around every set; an error fails the set
+  codes: {42: voltage out of range}   # optional: meanings added to error reports
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `query` | none | The error query. The simulator answers it too. |
+| `none` | none | Regular expression matching the "no error" answer, e.g. `'^\+?0,'` for SCPI's `+0,"No error"`, `'^\s*\+?0\s*$'` for a plain `0`. |
+| `check_after_set` | false | Needs a `query`. Before every set the server reads the queue until `none` matches (at most 32 entries) and discards what it finds, so old errors aren't blamed on this set. After the set it reads the queue again. If that answer doesn't match `none`, the set fails with `device_error` and the instrument's message. Use it when the instrument has a real error queue; leave it off when the error query is slow or clears other status. |
+| `codes` | none | `{number: meaning}`. The first integer in an error answer is looked up and its meaning added in brackets. Keys must be integers and values strings. |
+
+### `complete`
+
+```yaml
+complete:
+  query: '*OPC?'   # answers once every command before it has finished
+  timeout: 30s     # longest wait for that answer (default 30 s)
+```
+
+Only needed with `wait: true` on a control or action. `wait: true` sends the `complete` query
+after the command, in the same bus operation, and waits for its answer before reading the
+setting back.
+- **When to use it:** for *overlapped* commands, which the instrument keeps working on after
+  taking the next command (the 8714ES's frequency, points, IF bandwidth and single sweep).
+- **Timeout:** a bus operation that includes the wait gets `max(connection.timeout,
+  complete.timeout)`. The bus is busy while it waits, so keep the timeout to what the slowest
+  command needs.
+- **Validation:** `wait` without a top-level `complete` is an error.
+
+### `init`
+
+```yaml
+init: ['END ALWAYS']
+```
+
+Commands sent once before the first command to the instrument after the server starts. They are
+sent again after the instrument has been offline (switched off) and comes back. Use them for
+settings the type depends on but doesn't offer as a control: response format, EOI on every
+reading, headers off. The simulator accepts them silently.
+
+### `safe_off`
+
+```yaml
+safe_off: ['OUTP OFF']
+```
+
+Commands that make the instrument safe (outputs off).
+- **When they are sent:** when an instance's `safe_state.on_client_disconnect` or
+  `safe_state.on_server_stop` is `outputs_off`. An instance can only choose `outputs_off` when its
+  type has `safe_off`.
+- **What the server records:** after sending, any bool control whose set command with the value
+  off is exactly one of these commands is marked off (`assumed`).
+- **What to write:** the same text the control would send. If the output control is
+  `set: 'OUTP {value}'` with `values: {'on': 'ON', 'off': 'OFF'}`, write `OUTP OFF`.
+
+## 6. Command templates
+
+`set`, `get`, `query`, `send`, `add.query` and `channels.select` are templates (Python
+`str.format`):
+
+| Placeholder | Allowed in | Becomes |
+|---|---|---|
+| `{value}` | a control's `set` only | The value, formatted for the instrument (section 8). |
+| `{channel}` | per-channel items, `channels.select` | The channel's name (`P6V`). |
+| `{channel.attr}` | per-channel items | An attribute of the channel's entry (`{channel.n}` gives `1`). Every channel must have that attribute. |
+
+- **Other braces:** anything else in braces is `unknown placeholder`. Write literal braces as
+  `{{` and `}}`.
+- **No format specifications:** `{value:.3f}` isn't supported, because the value has already
+  been formatted as text by then. Use the control's `format:` (section 8) instead.
+- **Several commands in one message:** join them with `;` wherever the instrument accepts it
+  (`'FORM:DATA REAL,32;:TRAC? CH1FDATA;:FORM:DATA ASC'`). The simulator treats a compound
+  query that matches a readout exactly as that readout's query; otherwise it splits on `;`.
+
+## 7. Channels
+
+For instruments with several identical outputs or measurement channels.
 
 ```yaml
 channels:
-  select: 'INST:SEL {channel}'
+  select: 'INST:SEL {channel}'   # makes a channel current, for commands that don't name it
   list:
     P6V:  {label: '+6V', vmin: 0, vmax: 6.18, imax: 5.15}
+    P25V: {label: '+25V', vmin: 0, vmax: 25.75, imax: 1.03}
     N25V: {label: '-25V', vmin: -25.75, vmax: 0, imax: 1.03}
 ```
 
-A control, readout or action with `per_channel: true` exists once per channel; its key is
-`<channel>.<name>` (e.g. `P6V.voltage`). Before its command the server sends the `select`
-command, unless the command itself names the channel (e.g. `MEAS:VOLT? {channel}`).
-Channel entries can carry any attributes; bounds refer to them as `'{channel.vmax}'`, and
-commands can use them too. Channel names are identifiers, so an instrument that numbers its
-channels gets an attribute for the number:
+| Key | Meaning |
+|---|---|
+| `list` | Mapping of channel name to attributes. The name is an identifier (`^[A-Za-z][A-Za-z0-9_]*$`): use `CH1`, not `1`. The attributes are free. `label` is shown to users, and any others can be used as bounds (`'{channel.vmax}'`) and in commands (`{channel.n}`). |
+| `select` | Command that makes `{channel}` current. Required as soon as any per-channel command doesn't contain `{channel` (the validator says which). |
+
+An item (control, readout or action) with `per_channel: true` exists once per channel.
+- **Keys:** its key is `<channel>.<name>`, e.g. `P6V.voltage`. Items without `per_channel` are
+  global, and their key is just the name.
+- **Validation:** a per-channel item in a type without channels is an error.
+- **Selecting:** before a per-channel command that doesn't name its channel, the server sends
+  `select` in the same bus operation. If the command names the channel, no select is sent:
 
 ```yaml
 channels:
@@ -80,68 +325,117 @@ channels:
     CH1: {label: 'Channel 1', n: 1}
     CH2: {label: 'Channel 2', n: 2}
 controls:
-  start: {kind: number, per_channel: true, set: 'SENS{channel.n}:FREQ:STAR {value}', ...}
+  start: {kind: number, per_channel: true, set: 'SENS{channel.n}:FREQ:STAR {value}',
+          get: 'SENS{channel.n}:FREQ:STAR?', unit: Hz}
 ```
 
-`select` is needed only when some per-channel command doesn't name its channel.
+## 8. Controls
 
-## Controls (settings)
+A control is a setting a client can change: it has a value, a command that sets it, and
+optionally a query that reads it back.
 
 ```yaml
 controls:
   voltage:
-    kind: number          # number | bool | enum | text
+    kind: number          # number | bool | enum | text   (required)
     per_channel: true
     label: Voltage
     unit: V
-    resolution: 0.001     # display/step hint for clients
-    min: '{channel.vmin}' # number, or a channel attribute
+    description: Output voltage setting.
+    resolution: 0.001     # step for the web client's arrow keys, and decimals shown
+    min: '{channel.vmin}' # number, or '{channel.attr}' on a per-channel control
     max: '{channel.vmax}'
-    format: '%.3f'        # optional printf format for {value}; default: shortest exact form
+    format: '%.3f'        # printf format for {value} (number kind)
     set: 'VOLT {value}'   # required
-    get: 'VOLT?'          # optional; without it the server reports the last value it set as "assumed"
-    parse: number         # optional; how to read the get response (default from kind)
+    get: 'VOLT?'          # optional: read back after every set and on refresh
+    parse: number         # how to read the get answer (default from kind)
 ```
 
-- **bool:** `values: {'on': 'ON', 'off': 'OFF'}` gives the tokens for `{value}` (quote `on`/`off`:
-  unquoted they are YAML booleans). Responses `1/0/ON/OFF/TRUE/FALSE` or any number are understood.
-- **infer** (bool controls without `get`): judge the setting from a status readout the instrument
-  can report. `infer: {readout: status, any_bits: 515}` makes the control on while any of those
-  bits is set in the readout's value (the readout needs `parse: int`), and off otherwise. A get of
-  the control reads the readout, every reading of it (polled ones too) updates the control, and
-  the value is reported with source `inferred`. A set is still reported as `assumed` until the
-  next reading. The HP 6632A's output uses it: `STS?` has CV, +CC or -CC set only while the
-  output is on. `infer` also takes the `cases` form below.
-- **readback** (bool and enum controls without `get`): the setting is encoded in a status
-  readout, and decoding it is the real setting, reported with source `read`. A get reads the
-  readout; a set is followed by reading it again, so the reply shows what the instrument took.
+| Key | Default | Meaning |
+|---|---|---|
+| `kind` | (required) | `number`, `bool`, `enum` or `text`. |
+| `set` | (required) | Template with `{value}`. Every control needs one; a value that can only be read is a readout. |
+| `get` | none | Query that reads the setting. Without it the value is the last one set, reported as `assumed`, unless `infer` or `readback` is given (section 11). |
+| `parse` | from kind: `number`, `bool`, `enum`; **`number` for `text`** | How to read the `get` answer (section 9). A `text` control with a `get` needs `parse: text`. |
+| `per_channel` | false | One control per channel (section 7). |
+| `label`, `unit`, `description` | name, none, none | Shown to users. `description` is the tooltip on the web page. |
+| `resolution` | 1 | Number kind: the step for the web client's up/down keys, and how many decimals it shows. |
+| `min`, `max` | none | Number kind: the accepted range. A number, or `'{channel.attr}'` on a per-channel control. Values outside it are refused (`rejected`) before anything is sent. An instance can narrow it further (`overrides.limits`). |
+| `format` | shortest exact form | Number kind: printf format for `{value}`, e.g. `'%.3f'`, `'%E'`, `'%d'`. By default whole numbers print without a decimal point (`5`), others with up to 10 significant digits (`0.0005`). |
+| `values` | `{'on': '1', 'off': '0'}` | Bool kind: the text sent for on and off. Quote the keys. |
+| `options` | (required for enum) | Enum kind: see below. |
+| `wait` | false | Wait for the `complete` query after setting (section 5). |
+| `rereads` | none | List of other controls or readouts (same channel) to read again after this set, because the instrument changes them along with this one. The 8714ES brings back the display format last used for a measurement when the measurement changes. |
+| `restore` | true | With top-level `restore: true`: `false` keeps this control out of the remembered settings (section 14). |
+| `infer`, `readback` | none | The setting is decoded from a status readout (section 11). Not with `get`. |
 
-  ```yaml
-  readback:
-    readout: setup        # parse: text (bytes of a status string) or int
-    byte: 2               # 1-based character of a text readout; omit to use the int value
-    cases:                # first match wins; each case may give its own byte
-      - {clear: 16, value: AUTO}          # all these bits clear
-      - {byte: 3, equals: 62, value: '1'} # exactly this value
-      - {set: 64, value: 'on'}            # all these bits set;  any: n = any of them set
-    default: 'off'        # optional; otherwise no match leaves the value unknown
-  ```
+**How each kind takes values from clients and sends them:**
 
-  Values must be options of the enum (or `on`/`off`). The HP 3455A decodes its whole setup from
-  the four bytes `B` makes it send.
-- **rereads**: `[format, marker_value]` reads those settings or readouts again (same channel)
-  after a set, for an instrument that changes them along with this one. The 8714ES brings back
-  the format last used for a kind of measurement when the measurement changes.
-- **restore** (per control, default true): `restore: false` keeps a control out of the saved
-  settings (see *Restoring settings*).
-- **enum:** `options` maps each value to `{label, token, response, match}`; `token` (default: the
-  name) goes into `{value}`; a get response is matched against `response` (default: the token)
-  or the `match` regex. Clients send the option name (case-insensitive). Numbers match by value:
-  an answer ` 1.0000000E+00` matches `response: 1`, and ` 500.00000E-06` matches the option
-  `'0.0005'`; a client may send `10.0` for the option `'10'`.
-- Instance overrides can narrow `min`/`max` further (`overrides.limits`).
+| Kind | A client may send | The server sends `{value}` as | The `get` answer is read by default as |
+|---|---|---|---|
+| `number` | a number or numeric text | `format`, or shortest form | the first number in the answer |
+| `bool` | true/false, `on`/`off`, `1`/`0`, `yes`/`no` (any case) | `values.on` / `values.off` | `1/ON/TRUE/YES` or any non-zero number is on; `0/OFF/FALSE/NO` or zero is off |
+| `enum` | an option name (any case), or a number equal to a numeric option name (`10.0` for `'10'`) | the option's `token` | see `options` below |
+| `text` | anything | as is | `number` unless `parse: text` |
 
-## Readouts (measurements)
+### Enum options
+
+```yaml
+  function:
+    kind: enum
+    set: '{value}'
+    get: 'FUNC?'
+    options:
+      DCV:    {label: DC volts}                                    # sends DCV, expects DCV
+      OHM_OC: {label: '2-wire kilohms, offset compensated', token: 'S1F4'}
+      'ON':   {label: 'On', response: 1}                           # sends ON, the answer is 1
+      CURR:   {label: Current, match: '^"?CURR'}                   # any answer starting CURR or "CURR
+```
+
+The option's name (the key) is what clients see and send. Each option may have:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `label` | the name | Shown to users. |
+| `token` | the name | The text sent for `{value}`. |
+| `response` | the token | The answer that means this option (compared without case). |
+| `match` | none | A regular expression; an answer it finds means this option. Tried before `response`. |
+
+A `get` answer is matched in this order, first hit wins:
+1. each option's `match`, then its `response` (or token, or name);
+2. each option's own name or token;
+3. if the answer is a number: an option whose `response` (or token, or name) is the same
+   number. So ` 1.0000000E+00` matches `response: 1`, and ` 500.00000E-06` matches the option
+   `'0.0005'`.
+
+No match is a `bad_response` error that quotes the answer. Clients show the options in the
+order of the file.
+
+## 9. Parsing responses
+
+`parse` says how an instrument's answer becomes a value, after leading and trailing spaces and
+the terminator are stripped. It applies to a control's `get` and to a readout's `query`.
+
+| `parse` | Result | Rule |
+|---|---|---|
+| `number` | float | The first number anywhere in the text: `+1.23456E+00`, `VOUT 5.000`, `-.5`. No number is an error. |
+| `int` | int | As `number`, then truncated: `+5.000E+00` gives 5. Use it for status registers. |
+| `bool` | true/false | As for bool controls above. |
+| `text` | string | The answer as is. Status bytes, identities, error messages. |
+| `enum` | option name | As for enum controls above; the item needs `options`. |
+| `list` | list of floats | Comma-separated numbers, e.g. a trace. With `block` (section 10), binary. |
+| `{regex: '...', as: number}` | as `as` | Applies the regular expression first, then parses group 1 (or the whole match if it has no group) with `as` (default `number`, any of the above). |
+
+```yaml
+parse: {regex: 'VOUT\s+(\S+)', as: number}   # "VOUT 5.000 V" gives 5.0
+```
+
+Readouts with no `parse` use `number`.
+
+## 10. Readouts
+
+A readout is a value the instrument reports: a measurement, a status register, an identity.
+Clients can't set it.
 
 ```yaml
 readouts:
@@ -150,152 +444,323 @@ readouts:
     label: Measured voltage
     unit: V
     query: 'MEAS:VOLT? {channel}'
-    parse: number         # number (first number in the text) | int | bool | text | enum | list | {regex, as}
-    poll: 3s              # polled at this interval while someone is subscribed; omit for on demand
-  reading:
-    read: true            # talk-only: no command, just address the instrument to talk
-    trigger: get          # optional: send GPIB GET first
+    parse: number
+    poll: 3s
 ```
 
-`parse: {regex: 'VOUT\s+(\S+)', as: number}` applies the regex first and parses group 1.
-A readout can be **decoded** from another one instead of queried, for status registers whose
-bits mean different things. Decoding happens on every reading of the source (polled ones too);
-a get reads the source.
+Every readout has exactly one source:
 
-```yaml
-  mode:
-    parse: text           # text or bool
-    decode:
-      readout: status     # the source; parse: int (or text, with byte)
-      cases:              # as in readback: equals / set / clear / any, first match wins
-        - {set: 8, value: 'OV tripped'}
-        - {set: 1, value: CV}
-      default: 'Off'
-  cv: {parse: bool, decode: {readout: status, cases: [{set: 1, value: 'on'}], default: 'off'}}
-  status_bits:
-    parse: text
-    decode: {readout: status, bits: {1: CV, 2: +CC, 1024: FAST}}   # names of the set bits: "CV, FAST"
-```
+| Source | Key | Meaning |
+|---|---|---|
+| Query | `query: 'MEAS:VOLT?'` | Send the query, read the answer. |
+| Talk only | `read: true` | Send nothing: address the instrument to talk and read what it sends (free-running meters, `generic.talk-meter`). |
+| Decoded | `decode: {...}` | Computed from another readout's value: status bits (section 11). |
+| Uncertainty | `accuracy: {...}` | Computed from another readout and the settings (section 12). |
 
-`unless: {format: [SMIT]}` skips a readout while a control (same channel) has one of those values:
-it isn't polled, and a get is refused with a message, for a query the instrument refuses in that
-mode (8714ES marker value in Smith format). `only: {format: [SMIT]}` is the opposite: the readout
-is read only while the control has one of those values (8714ES marker resistance).
-`parse: list` splits on commas into a list of numbers (a trace). `clear_srq: true` follows the
-query with a serial poll, for an instrument that raises SRQ when asked for its status (3455A `B`).
+| Key | Default | Meaning |
+|---|---|---|
+| `label`, `unit`, `description` | | Shown to users. Numeric readouts can be charted in the web client, one chart per `unit`. |
+| `parse` | `number` | Section 9. |
+| `per_channel` | false | Section 7. |
+| `poll` | none (on demand) | Read at this interval while someone is subscribed to the instance (`3s`, `500ms`). See below. |
+| `trigger` | none | `get`: send a GPIB Group Execute Trigger before reading (talk-only) or before the query. |
+| `clear_srq` | false | Follow the query with a serial poll, for an instrument that raises SRQ when it answers (the 3455A's `B`). |
+| `unless` | none | `{control: [values]}`: while that control (same channel) has one of those values, the readout isn't polled, and a get is refused with "isn't available while ...". For queries the instrument refuses in some modes (the 8714ES marker value in Smith format). |
+| `only` | none | The opposite: read only while the control has one of the values. |
+| `block` | none | Read the answer as an IEEE 488.2 definite-length binary block (`#<n><length><bytes>`): `float32`, `float64` (big-endian), `float32_swapped`, `float64_swapped` (little-endian). Needs `query` and `parse: list`. Much faster than ASCII for long traces. |
+| `overload` | none | A positive number: readings at or beyond 99% of it (either sign) are an overload, and the readout's value is the text `OVLD`. Charts skip it, and the API's `get_float` gives infinity. Use the instrument's overload value: `1.0e+38` on the 3457A, `9.9e+37` on many SCPI meters. |
+| `add` | none | A second query sent after the first in the same bus operation, whose number is added to the reading (rounded to 10 significant digits). See below. |
 
-A trace can be read as a **binary block** (IEEE 488.2 definite length, `#<n><length><bytes>`),
-which is much faster than ASCII for long sweeps:
+**Polling:**
+- **Instance settings:** an instance can change a readout's interval (`overrides.poll`, at
+  least 0.2 s, or `off`) and choose `poll_mode`: `subscribed` (the default), `always` or `off`.
+- **Cost:** poll only what a user wants to watch. Every poll uses the bus, and some instruments
+  change state when read (the 3457A's `TRIG SGL` leaves it in trigger-hold).
+
+**`unless` and `only`:** a control whose value isn't known yet doesn't rule anything out. Enum
+values must be options of that control. Only a per-channel readout can name a per-channel
+control.
+
+### Binary traces
 
 ```yaml
   trace:
+    per_channel: true
     query: 'FORM:DATA REAL,32;:FORM:BORD NORM;:TRAC? CH{channel.n}FDATA;:FORM:DATA ASC'
-    block: float32        # float32 | float64 (big-endian) | float32_swapped | float64_swapped
+    block: float32
     parse: list
 ```
 
-The server reads until the whole block has arrived (reads end early wherever the data holds the
-EOS byte) and the terminator after it. Setting the data format and setting it back in the same
-message keeps other queries in ASCII.
+The server reads until the whole block and its terminator have arrived. A read can end early
+wherever the data holds the EOS byte, and the server carries on reading. Setting the data format
+and setting it back in the same message keeps every other query in ASCII.
 
-`overload: 1.0e+38` marks readings that large (either sign) as an overload: the readout's value is
-the text `OVLD` instead of the number (charts skip it; the Python API's `get_float` gives
-infinity). Write the exponent with a sign: YAML reads `1.0e38` as text.
-
-`add` sends a second query after the first, in the same bus operation, and adds its number to
-the reading, rounded to 10 significant digits so the sum carries no binary noise. The 3457A keeps the extra (7.5th) digit of a reading at NPLC 10 or 100 in its HIRES
-register:
+### `add`: an extra digit from a second query
 
 ```yaml
   reading:
     query: 'TRIG SGL'
     overload: 1.0e+38
     add:
-      query: 'RMATH HIRES'
-      only: {nplc: ['10', '100']}      # only / unless as for readouts; an unknown setting allows it
+      query: 'RMATH HIRES'              # the 3457A keeps the 7.5th digit in its HIRES register
+      only: {nplc: ['10', '100']}       # only / unless as above; an unknown setting allows it
       unless: {function: [FREQ, PER]}
 ```
 
-### Uncertainty from the specifications
+`add` needs a `query` with `parse: number` (the default) and no `block`. Its own keys are only
+`query`, `only` and `unless`.
+
+## 11. Settings decoded from status readouts
+
+Older instruments often can't answer "what is setting X?". They report a status register or a
+few status bytes instead. Three keys turn those into values:
+- `infer` and `readback` on a **control**, so the setting shows a real value;
+- `decode` on a **readout**, for status that isn't a setting.
+
+### Cases
+
+All three use the same **cases**: a list tested in order, where the first case that matches
+gives the value.
+
+```yaml
+cases:
+  - {clear: 16, value: AUTO}            # all these bits 0
+  - {byte: 3, equals: 62, value: '1'}   # byte 3 of a text readout equals 62 ('>')
+  - {set: 64, value: 'on'}              # all these bits 1
+  - {any: 6, value: 'on'}               # at least one of these bits 1
+default: 'off'                          # optional: no case matched
+```
+
+| Key in a case | Meaning |
+|---|---|
+| `value` | The result when the case matches (required). For a control, an option of the enum or `on`/`off`. |
+| `equals` | The tested value equals this number. |
+| `set` | All these bits are 1 (a bit mask: 1, 2, 4, 8 ... added together). |
+| `clear` | All these bits are 0. |
+| `any` | At least one of these bits is 1. |
+| `byte` | Test byte N (counted from 1) of a **text** readout, as its character code. Without it, the case tests the readout's **integer** value. May also be given once for all cases, next to `cases`. |
+
+- **Required keys:** a case needs `value` and at least one of `equals`, `set`, `clear`, `any`.
+  Numbers are non-negative integers.
+- **The source readout:** it must have `parse: text` when the cases use `byte`, otherwise
+  `parse: int`.
+- **No match:** without a `default`, the value stays unknown.
+
+### `infer` (bool controls without `get`)
+
+```yaml
+  output:
+    kind: bool
+    set: 'OUT {value}'
+    infer: {readout: status, any_bits: 515}   # on while any of these bits is set
+```
+
+The control is judged from a status readout that the instrument can report.
+- **Forms:** `infer` takes either `{readout, any_bits}` (on while any of those bits is set, off
+  otherwise; the readout has `parse: int`), or the cases form above.
+- **Reading:** a get of the control reads the readout, and every reading of it (polled ones
+  too) updates the control.
+- **Source:** the control's source is shown as `inferred`. After a set it is `assumed` until the
+  next reading.
+- **Example:** the HP 6632A's output. `STS?` has CV, +CC or -CC set only while the output is on.
+
+### `readback` (bool and enum controls without `get`)
+
+```yaml
+  range:
+    kind: enum
+    set: 'R{value}'
+    options: {AUTO: {token: A}, '1': {}, '10': {}}
+    readback:
+      readout: setup      # parse: text (status bytes) or int
+      byte: 2
+      cases:
+        - {clear: 16, value: AUTO}
+        - {equals: 49, value: '1'}
+      default: '10'
+```
+
+The setting is encoded in a status readout, and decoding it gives the real setting, with source
+`read`.
+- **Reading:** a get reads the readout. A set is followed by reading it again, so the reply
+  shows what the instrument actually took.
+- **Keys:** only `readout`, `byte`, `cases` and `default`.
+- **Example:** the HP 3455A decodes its whole setup from the four bytes its `B` command sends.
+
+Both `infer` and `readback`:
+- need the source readout to exist and to have the same `per_channel` as the control;
+- can't be used together, or with `get`.
+
+### `decode` (readouts)
+
+```yaml
+  mode:
+    parse: text           # text or bool
+    decode:
+      readout: status     # the source: parse: int (or text, with byte)
+      cases:
+        - {set: 8, value: 'OV tripped'}
+        - {set: 1, value: CV}
+      default: 'Off'
+  cv: {parse: bool, decode: {readout: status, cases: [{set: 1, value: 'on'}], default: 'off'}}
+  status_bits:
+    parse: text
+    decode: {readout: status, bits: {1: CV, 2: +CC, 1024: FAST}, none: none}
+```
+
+The readout is computed from another readout every time that one is read (polled reads too). A
+get of it reads the source.
+- **Cases form:** with `parse: text` the values must be strings; with `parse: bool` they are
+  on/off.
+- **`bits` form:** gives the names of the set bits joined with `, ` (`"CV, FAST"`), or `none`
+  (default `"none"`) when no bit is set. It needs `parse: text`, a source with `parse: int`, and
+  bit weights that are positive integers.
+
+A decoded readout has no `query`, `read` or `poll` of its own. Its source must not itself be
+decoded, and must have the same `per_channel`.
+
+## 12. Uncertainty from the specifications
 
 A readout with `accuracy` is the uncertainty (+/-) of another readout's reading, worked out from
-the instrument's accuracy tables each time that reading is taken: % of reading plus counts. It
-has no query of its own; a get reads the source. It is blank (null) when a setting it needs isn't
-known, the reading is an overload, or the tables have no figure for the present settings.
+the instrument's accuracy tables each time that reading is taken: % of reading plus counts.
 
 ```yaml
   uncertainty:
     label: Uncertainty (+/-, 90 day)
     parse: number
     accuracy:
-      readout: reading
-      table: function       # control whose value picks the table
+      readout: reading      # the reading it belongs to (required)
+      table: function       # control whose value picks the table (required)
       column: nplc          # control whose value picks the counts column (tables with columns)
       range: range          # optional: the fixed-range control
-      autorange: autorange  # optional
+      autorange: autorange  # optional: the autorange control
       band: ac_band         # optional: control whose value picks a row's band (AC frequency)
       overrange: 1.01       # a range holds readings up to this times its value (default 1)
       tables:
         DCV:
-          columns: {100: 3000000}      # control value: counts in one range (range / count size)
+          columns: {100: 3000000, 10: 3000000, 1: 3000000, 0.1: 300000}   # value: counts in one range
           rows:
-            - {range: 3, pct: 0.0017, counts: [6]}     # one count per column
+            - {range: 3, pct: 0.0017, counts: [6, 7, 7, 4]}               # one count per column
         ACV:
+          overrange: 1.0834
           columns: {1: 3000000, 0.1: 300000, 0.005: 30000, 0.0005: 3000}
           rows:
-            - {range: [0.03, 0.3, 3, 30], band: [20, 45], pct: 0.75, counts: [2800, 290, 32, 7]}
+            - {range: [0.03, 0.3, 3, 30], band: [20, 45], pct: 0.56, counts: [1120, 116, 16, 6]}
         FREQ:
           band_by: reading                # the band is the reading itself
           rows:
             - {band: [10, 400], pct: 0.05}
 ```
 
-- **Overrange:** a table can have its own `overrange` (the 3457A's AC ranges read to 108%).
-- **Missing figures:** a count of `null` means the manual gives no figure there; the readout is
-  blank.
-- **Column:** the largest column at or below the control's value (NPLC 10 uses the NPLC 1
-  column of an AC table). A table without a column at or below it gives no figure.
-- **Range:** the range control's value while it was set through the server after both the
-  table control and autorange-on, since on most meters choosing a function turns autorange back
-  on. A range only read back (the one autorange picked) doesn't count. Otherwise
-  the range is taken from the reading: the smallest range that holds it. Either way, the
-  smallest listed range at or above the value.
-- **Count size:** the range divided by the column's number. On the 3457A, a 6.5-digit count on
-  the 3 V range is 1 uV, which is 3 / 3,000,000.
-- **Band:** the row whose `[low, high]` holds the band value. In a gap between bands, the next
-  band up is used. Where bands overlap, the one starting highest is used (the 3457A's
-  fast-filter row from 400 Hz).
+**Result:** `|reading| x pct / 100 + counts x range / column number`. The readout is blank
+(null) when:
+- a setting it needs isn't known;
+- the reading is an overload;
+- the tables have no figure for the present settings.
 
-## Actions
+| Key | Meaning |
+|---|---|
+| `readout` | The source readout. It must not itself be computed, and must have the same `per_channel`. |
+| `table` | Control (usually the function) whose value names a table under `tables`. Table names are compared without case and must be options of that control. |
+| `column` | Control (usually the integration time) that picks a column: the largest column key at or below its value (NPLC 10 uses an AC table's NPLC 1 column). Required when any table has `columns`. |
+| `range` | Control holding a fixed range, used only when it was **set through the server** after both the `table` control and autorange-on. A range only read back (the one autorange chose) doesn't count. Otherwise the range is the smallest that holds the reading. Either way, the smallest listed range at or above the value. |
+| `autorange` | Bool control. Turning it on undoes a fixed range. |
+| `band` | Control whose value picks a row by its `band` (the expected AC frequency). |
+| `overrange` | A range holds readings up to this multiple of itself (number >= 1; default 1). A table can have its own. |
+| `tables.<name>.columns` | `{control value: counts in one range}`. The count size is `range / number`: a 6.5-digit count on the 3 V range is 3 / 3,000,000 = 1 uV. |
+| `tables.<name>.rows` | `range` (a number or a list), `pct` (% of reading, required), `counts` (one per column; `null` where the manual gives no figure), `band` (`[low, high]`). Rows need `range` when the table has columns. |
+| `tables.<name>.band_by` | `reading`: the band is the reading itself (frequency, period). |
+| `note` | Free text, in `accuracy` or in a table. |
+
+**Band rule:** the row whose `[low, high]` holds the band value is used.
+- **Gaps:** between bands, the next band up is used.
+- **Overlaps:** the band that starts highest wins (the 3457A's fast-filter row from 400 Hz).
+- **Below the lowest band:** there is no figure.
+
+## 13. Actions
+
+An action is a command with no value: reset, self-calibration, trigger, clear.
 
 ```yaml
 actions:
   reset:
     label: Reset (*RST)
-    send: ['*RST']        # one or more commands, may use {channel} on per-channel actions
+    description: Returns every setting to its power-on value.
+    send: ['*RST']        # required: one or more commands
     confirm: true         # clients ask before running it
-    refresh: true         # read all settings back afterwards
-    resets: true          # returns the instrument to power-on settings: forget the saved settings
-    assumes: {voltage: 0, output: 'on'}   # settings known afterwards (shown as assumed)
+    wait: false           # wait for the complete query afterwards
+    refresh: true         # read every readable setting afterwards
+    resets: true          # power-on settings: forget remembered settings
+    assumes: {voltage: 0, output: 'off'}   # settings known afterwards
 ```
 
-## Restoring settings
+| Key | Default | Meaning |
+|---|---|---|
+| `send` | (required) | Non-empty list of command templates, sent in order in one bus operation. `{channel}` on per-channel actions. |
+| `label`, `description` | | Shown on the button and in the confirmation. |
+| `per_channel` | false | The action takes a channel (`dev.action` with `channel`). `select` is sent first unless a command names the channel. |
+| `confirm` | false | Clients ask "are you sure?" and show a red button. Use it for anything that changes outputs, loses settings or takes a long time. |
+| `wait` | false | Send the `complete` query afterwards and wait (a single sweep). |
+| `refresh` | false | Forget the `assumed` values, then read back every control that has a `get`, `infer` or `readback`. |
+| `resets` | false | The action returns the instrument to its power-on settings, so the remembered settings (section 14) are cleared. |
+| `assumes` | none | `{control: value}`: values known after the action (power-on defaults from the manual), shown as `assumed`. Each value must be valid for its control. A per-channel control gets the value on every channel (or on the action's channel). |
+
+## 14. Restoring settings
 
 ```yaml
 restore: true             # top level; default false
 ```
 
-With `restore: true` the server remembers the last value set through it for each control (in
-`<data_dir>/state/<instance>.json`). It checks every 5 s that the instrument is there with a serial
-poll (which doesn't put it in remote), and when it comes back after being off or absent the
-server reapplies the remembered settings in the type's control order, then sends a `restored`
-event. Use it for instruments that forget their setup at power-off and can't report it. An action
-with `resets: true` clears the saved settings; an instance can opt out with `restore: false`.
+With `restore: true` the server remembers the last value set through it for each control, in
+`<data_dir>/state/<instance>.json`. Every 5 s it checks with a serial poll that the instrument
+is there; a serial poll doesn't put it in remote. When the instrument comes back after being off
+or absent, the server reapplies the remembered settings in the type's control order, then sends
+a `restored` event.
 
-## Display
+- **When to use it:** for instruments that forget their setup at power-off and can't report it.
+- **Order matters:** list controls in the order they must be applied, the function before the
+  range.
+- **Opting out:** a control with `restore: false` isn't remembered, and an instance can opt out
+  with `restore: false`.
+- **Clearing:** an action with `resets: true` clears the saved settings.
 
-A type can describe a graphical display for the web client. The only kind so far is a network
-analyzer (the HP 8714ES):
+## 15. Presentation
+
+### `menu`
+
+The grouping clients use: cards on the web page, and the `gpibctl menu` tree.
+
+```yaml
+menu:
+  - Output: [output, tracking]
+  - '{channel}': [voltage, current, v_meas, i_meas]   # one group per channel, named by its label
+  - 'Marker {channel}': [marker, marker_freq]         # the channel's label replaces {channel}
+  - System: [identity, error, reset]
+  - reading                                           # a bare name at the top: a "General" card
+```
+
+- **Entries:** each entry is an item name (control, readout or action), or a one-key mapping
+  `{label: [entries]}`. Mappings can nest in the CLI menu.
+- **Checks:** every name must exist.
+- **Items left out:** they aren't shown on the web page, but are still reachable with
+  `get`/`set`.
+- **Without a menu:** clients make one, with *Settings* for the global items, one group per
+  channel, and *Actions*.
+
+### Labels and units
+
+`label`, `unit`, `description` and `resolution` on items are only for people. Choose labels as
+on the instrument's front panel, and units as SI symbols (`V`, `A`, `Ohm`, `Hz`, `s`, `dB`).
+
+### `panel`
+
+Reserved for a future front-panel layout in the web client. It is accepted, sent to clients,
+and not checked.
+
+### `display`
+
+A graphical display for the web client. The only kind so far is a network analyzer (the HP
+8714ES):
 
 ```yaml
 display:
@@ -322,37 +787,31 @@ display:
   marker_phase: marker_phase
 ```
 
-Every name refers to one of the type's own controls or readouts, and the server checks them.
+- **Required:** `formatted`, `start`, `stop`, `points` and `format`, plus `complex` unless
+  `formatted_complex: true`.
+- **References:** every name refers to one of the type's own controls or readouts. In a type
+  with channels each one must be per channel, and the traces need `parse: list`.
 
-## Presentation
-
-```yaml
-menu:                     # CLI menu tree: item names, or {label: [items]}
-  - Output: [output, tracking]
-  - '{channel}': [voltage, current, v_meas, i_meas]   # repeated for each channel
-panel: {...}              # front-panel layout for the web client (phase 5, not validated yet)
-```
-
-## Roles (for test scripts)
+## 16. Roles (for test scripts)
 
 `roles` says what a type can stand in for, so a test script written against the API
-(`docs/api.md`) works with any instrument whose type declares the role. Each field names one of
-the type's own controls, readouts or actions; the server checks that they exist.
+([api.md](api.md)) works with any instrument whose type declares the role. Each field names one
+of the type's own controls, readouts or actions; the server checks that they exist.
 
 ```yaml
 roles:
   supply:                       # Supply: set(voltage, current), on(), off(), measure_*()
-    voltage: voltage            # control: voltage setting (the compliance limit in CC use)
-    current: current            # control: current limit
-    output: output              # control: output on/off
+    voltage: voltage            # control: voltage setting (required)
+    current: current            # control: current limit (required)
+    output: output              # control: output on/off (required)
     v_meas: v_meas              # readout: measured voltage   (optional)
     i_meas: i_meas              # readout: measured current   (optional)
     ovp: ovp                    # control: overvoltage trip   (optional)
     channel: P6V                # default channel for per-channel keys (optional)
   meter:                        # Meter: configure(function, range, nplc, ...), read(), measure(n)
+    reading: reading            # readout: one fresh reading (required)
     function: function          # enum control choosing the function
     functions: {dcv: DCV, ohm4: OHMF}   # standard name -> option of that control
-    reading: reading            # readout: one fresh reading (required)
     range: range                # control: fixed range (largest expected value)
     autorange: autorange        # control: autorange on/off
     nplc: nplc                  # control: integration time in power-line cycles
@@ -367,30 +826,102 @@ roles:
     unit: C                     # C, F or K (default C)
 ```
 
-With `ranges`, `configure(range=5)` picks the smallest range that covers 5 in the present
-function, and `range="auto"` uses an `AUTO` range option when there is no autorange control.
+- **Meter functions:** the standard names are `dcv acv acdcv dci aci acdci ohm2 ohm4 freq
+  period temp cap diode cont`. `functions` needs `function`.
+- **Meter ranges:** `ranges` needs `range` to be an enum control. With it,
+  `configure(range=5)` picks the smallest range that covers 5 in the present function, and
+  `range="auto"` uses an `AUTO` range option when there is no autorange control.
+- **Types without roles** still work with the API when their keys use the usual names
+  (`voltage`, `current`, `output`, `v_meas`, `i_meas`; `function`, `reading`, ...).
+- **Versioning:** adding a role changes the type, so it is a new (minor) version.
 
-Standard meter function names: `dcv acv acdcv dci aci acdci ohm2 ohm4 freq period temp cap diode
-cont`. Required fields: supply `voltage current output`; meter `reading`; thermometer
-`temperature`. Types without `roles` still work with the API when their keys use the usual
-names (`voltage`, `current`, `output`, `v_meas`, `i_meas`; `function`, `reading`, ...).
+## 17. Simulation
 
-Adding a role changes the type, so it is a new version (the built-in E3631A, 6632A and 3457A
-gained theirs in 1.1.0; instances created on 1.0.0 keep working by convention).
+The simulator (`--backend sim`, and every test) builds a fake instrument from the type itself.
+It answers the type's own commands:
+- a set stores the value;
+- a `get` returns it;
+- the identity probe, the error query and the `complete` query get sensible answers.
 
-## Simulation
-
-`sim` gives the simulator what it can't infer, so the type can be tested without hardware:
+`sim` tells it what it can't infer: the identity and how readouts behave.
 
 ```yaml
 sim:
-  identity: 'HEWLETT-PACKARD,E3631A,0,1.6-5.0-1.0'   # answer to the identify probe
+  identity: 'HEWLETT-PACKARD,E3631A,0,1.6-5.0-1.0'   # answer to the identify probe (default: title)
+  state: {points: 201, format: MLOG}                  # starting values of controls
   readouts:
-    v_meas: {follows: voltage, when: output}         # same channel's setting while `output` is on
-    reading: {value: 1.2345678, noise: 0.0000005, add: 0.00000003}   # add: answer to the add query
-    status: {value: 1024, value_on: 1025, when: output}   # value_on while `output` is on
-    trace: {sweep: points}                 # a list, one value per point of the `points` control
-    complex: {sweep: points, complex: true}   # real, imaginary pairs
-    # trace: {sweep: points, complex_when: {format: [SMIT, POL]}}   pairs while format is one of these
-  state: {points: 201, format: MLOG}       # starting values of controls
+    v_meas: {follows: voltage, when: output}          # same channel's setting while output is on
+    reading: {value: 1.2345678, noise: 0.0000005, add: 0.00000003}
+    status: {value: 1024, value_on: 1025, when: output}
+    setup: {value: ';F=>'}                            # text: status bytes
+    trace: {sweep: points}                            # a list, one value per point
+    complex: {sweep: points, complex: true}           # real, imaginary pairs
+    # trace: {sweep: points, complex_when: {format: [SMIT, POL]}}
 ```
+
+| Key | Meaning |
+|---|---|
+| `identity` | The answer to `identify.probe`. Make it match `identify.match`. |
+| `state` | Starting values of controls. A per-channel control gets the value on every channel. Without it, numbers start at 0 (or `min` if that is above 0), bools off, enums at their first option, and text empty. |
+| `readouts.<name>.value` | A fixed answer: a number (sent as `+1.23456780E+00`) or text (sent as is). Default 0. |
+| `readouts.<name>.noise` | Adds a uniform random amount of up to +/- this to a numeric value. |
+| `readouts.<name>.follows` | Answer the value of this control (same channel). |
+| `readouts.<name>.when` | With `follows`: answer 0 while this global bool control is off. With `value_on`: answer `value_on` while it is on and `value` while it is off. |
+| `readouts.<name>.add` | The answer to the readout's `add` query (default 0). |
+| `readouts.<name>.sweep` | A trace: one value per point of this control (a peak shape with noise). With `block` on the readout, it is sent as a binary block. |
+| `readouts.<name>.complex` | With `sweep`: real, imaginary pairs (a spiral). |
+| `readouts.<name>.complex_when` | With `sweep`: pairs only while `{control: [values]}` holds. |
+
+[simulation-and-testing.md](simulation-and-testing.md) covers how the simulator works, what it
+doesn't imitate, and how tests change it while they run.
+
+## 18. What happens on the bus
+
+Each get, set or action is one **bus operation**: a list of steps run together, so no other
+client's commands come in between. `connection.timeout` covers the whole operation, and
+`connection.delay` is the pause between its commands.
+
+| Operation | Steps |
+|---|---|
+| First contact (and after the instrument comes back) | configure EOS; send `init` |
+| Get a control with `get` | [`select`] query `get`; parse; source `read` |
+| Get a control with `infer`/`readback` | get the source readout; decode |
+| Get a control with neither | no bus traffic: the last value set (`assumed`) or `unknown` |
+| Get a readout with `query` | [`select`] [GET trigger] query; [`add` query]; [serial poll if `clear_srq`]; parse; overload check; publish to subscribers; update decoded readouts and inferred controls |
+| Get a talk-only readout | [GET trigger] read |
+| Set | check the kind and limits (refused before sending if wrong); [drain errors] [`select`] write `set`; [`complete` query if `wait`]; [query `get`]; [read errors]; publish; [read the `readback` source]; [`rereads`]; remember for `restore` |
+| Action | [`select`] write each `send`; [`complete` if `wait`]; then `resets`, `refresh`, `assumes` |
+| Identify | query `identify.probe`, match it against `identify.match` |
+| Presence (types with `restore`) | serial poll every 5 s |
+
+A value's `source` tells clients how much to trust it:
+- `read`: read back from the instrument.
+- `inferred`: judged from a status reading.
+- `assumed`: the last value set, or what an action left.
+- `unknown`: never set or read.
+
+## 19. Validator messages
+
+`types.validate` (the web editor's **Validate**, `gpibctl type validate FILE`) returns every
+problem as `path: message`, e.g. `controls.range.set: required`. The most common:
+
+| Message | Fix |
+|---|---|
+| `version: required, quoted semantic version` | `version: '1.0.0'` with quotes. |
+| `<key>: unknown top-level key` | A typo, or a key that belongs inside an item. |
+| `controls.X.set: required` | Every control needs `set`. A value that can't be set is a readout. |
+| `controls.X.kind: one of number, bool, enum, text` | Add or fix `kind`. |
+| `controls.X.options: required mapping for enum` | Enum controls need `options`. |
+| `readouts.X: needs 'query', 'read: true', 'decode' or 'accuracy'` | Give the readout a source. |
+| `X: unknown placeholder {v} (allowed: channel, value)` | Use `{value}` or `{channel}`, or double literal braces. |
+| `X: {channel.n} in a command that isn't per_channel` | Add `per_channel: true`, or remove the placeholder. |
+| `X: not every channel has 'n'` | Give every channel in `channels.list` that attribute. |
+| `channels.select: required, since X doesn't name its channel` | Add `select`, or put `{channel}` in the command. |
+| `X: per_channel but the type has no channels` | Add `channels`, or remove `per_channel`. |
+| `X: name used twice` | Controls, readouts and actions share one namespace. |
+| `X.wait: needs a top-level complete query` | Add `complete: {query: '*OPC?'}`. |
+| `X.readout: 'Y' must have parse: int` (or `text`) | The status source's parse must suit the cases. |
+| `X.infer: not with get` | A control is read with `get` or decoded, not both. |
+| `menu[2]: unknown item 'Z'` | Menu names must be items of the type. |
+| `roles.meter.functions.dcv: 'VDC' is not an option of function` | Map standard names to real options. |
+| `yaml: ...` | The file isn't valid YAML; the message gives the line and column. |

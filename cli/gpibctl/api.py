@@ -165,6 +165,49 @@ class Bench:
         version is refused (code `conflict`): bump the version instead."""
         return self.request("types.put", yaml=yaml_text, message=message)
 
+    def test_type(self, source):
+        """Run a type against a simulated instrument built from it, on the server: every control
+        set and read back, every readout read, every action run. `source` is a type ref
+        ('hp.3457a', 'hp.3457a@1.3.1') or the YAML text of a draft. Returns {valid, errors, ok,
+        passed, failed, skipped, checks: [{what, key, ok, detail, commands}]}."""
+        if "\n" in source:
+            return self.request("types.test", yaml=source)
+        return self.request("types.test", type=source)
+
+    def docs(self):
+        """The server's documentation: [{path, title}] of the Markdown files in its docs folder."""
+        return self.request("docs.list")["docs"]
+
+    def doc(self, path):
+        """One document's Markdown text, e.g. doc('adding-a-device.md')."""
+        return self.request("docs.get", path=path)["text"]
+
+    def sim_board(self):
+        """The server's simulated board (where instances get a simulated instrument), or None."""
+        boards = [b for b in self.info()["boards"] if b.get("backend") == "sim"]
+        virtual = [b for b in boards if b.get("virtual")]
+        return (virtual or boards or [{}])[0].get("board")
+
+    def simulate(self, type_ref, instance_id=None, name=None, pad=None):
+        """Add an instrument simulated from a type, on the server's simulated board, and return
+        its handle. It behaves like a real one: settings, readouts, locks, the web page."""
+        board = self.sim_board()
+        if board is None:
+            raise ApiError("the server has no simulated board (config sim_board)")
+        type_ref = self.type_ref(type_ref)
+        used = {i["address"]["pad"] for i in self.instances() if i["address"]["board"] == board}
+        if pad is None:
+            pad = next((p for p in range(1, 31) if p not in used), None)
+            if pad is None:
+                raise ApiError("every address on the simulated board %d is in use" % board)
+        if instance_id is None:
+            base = "sim-" + type_ref.split("@")[0].split(".")[-1]
+            ids = {i["id"] for i in self.instances()}
+            instance_id = next(base + ("" if n == 1 else "-%d" % n) for n in range(1, 1000)
+                               if base + ("" if n == 1 else "-%d" % n) not in ids)
+        return self.add(instance_id, type_ref, pad, board=board, name=name or instance_id + " (simulated)",
+                        notes="Simulated from %s on board %d" % (type_ref, board))
+
     def type_history(self, type_name=None, limit=30):
         """Changes to one type, or to all of them: [{rev, author, date, message}]."""
         params = {"type": type_name} if type_name else {}
@@ -510,6 +553,12 @@ class Device:
     def identify(self):
         """Ask the instrument its identity: {probe, response, match}."""
         return self.bench.request("instances.identify", instance=self.id)
+
+    def check(self, readouts=True):
+        """Read-only check against the type: identify, read back every readable setting and (with
+        readouts) take each readout once. Nothing is set and no action is run. Same report as
+        Bench.test_type."""
+        return self.bench.request("dev.check", instance=self.id, readouts=readouts)
 
     # -- control lock ----------------------------------------------------------------------------
     def lock(self, reason="", force=False):

@@ -19,6 +19,9 @@ DEFAULTS = {
     "git": {"enabled": True},
     "locks": {"idle_timeout": "15min"},
     "log_level": "INFO",
+    # A simulated board beside the real ones: an instance created on it gets an instrument
+    # simulated from its type, for trying a type without hardware. null turns it off.
+    "sim_board": 9,
 }
 
 # Simulated bench used by `--backend sim` when the config names no instruments.

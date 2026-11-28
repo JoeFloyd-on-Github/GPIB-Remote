@@ -4,6 +4,7 @@
 import { h, clear, valueText, age, bounds, rangeText, lockText, toast, errText, layoutOf, itemOf, decimals } from "./util.js";
 import { TimeChart } from "./chart.js";
 import { AnalyzerDisplay } from "./vna.js";
+import { reportView, docRef } from "./docs.js";
 
 const WINDOWS = [[60, "1 min"], [300, "5 min"], [900, "15 min"], [3600, "1 h"], [14400, "4 h"]];
 
@@ -172,6 +173,23 @@ export class InstrumentView {
     } catch (err) { toast(errText(err), "error"); }
   }
 
+  async check(button) {
+    button.disabled = true;
+    clear(this.checkBox).append(h("p", { class: "muted" }, "Checking… (each reading can take as long as the instrument needs)"));
+    try {
+      const r = await this.client.request("dev.check", { instance: this.id });
+      clear(this.checkBox).append(reportView(r, "Check of " + this.id + " against " + r.type),
+        h("p", { class: "muted small" }, "Read only: nothing was set and no action was run. A reading can still change the instrument's ",
+          "state (some meters stop free-running after a triggered reading). See ", docRef("simulation-and-testing.md", "Simulation and testing"), ". ",
+          h("a", { href: "#", onclick: (e) => { e.preventDefault(); clear(this.checkBox); } }, "Close")));
+    } catch (err) {
+      clear(this.checkBox);
+      toast(errText(err), "error");
+    } finally {
+      button.disabled = false;
+    }
+  }
+
   // -- rendering --------------------------------------------------------------------------------
   render() {
     const m = this.model, s = this.summary;
@@ -193,6 +211,7 @@ export class InstrumentView {
       h("div", { class: "btns" },
         h("button", { onclick: () => this.refresh(), title: "Read every readable setting back from the instrument" }, "Re-read all"),
         h("button", { onclick: () => this.identify() }, "Identify"),
+        h("button", { onclick: (e) => this.check(e.target), title: "Read-only check against the type: identify, read back every setting, take each reading once. Nothing is set." }, "Check"),
         h("a", { class: "button", href: "#/i/" + encodeURIComponent(this.id) + "/edit" }, "Edit")));
     const cards = h("div", { class: "cards" });
     for (const ent of layoutOf(m)) {
@@ -207,7 +226,8 @@ export class InstrumentView {
     this.chartBox = h("div", { class: "charts" });
     const win = h("select", { onchange: () => { for (const c of this.charts.values()) c.setWindow(+win.value); this.app.prefs.window = +win.value; } },
       WINDOWS.map(([v, l]) => h("option", { value: v, selected: v === (this.app.prefs.window || 300) }, l)));
-    clear(this.el).append(head, this.lockEl,
+    this.checkBox = h("div");
+    clear(this.el).append(head, this.lockEl, this.checkBox,
       m.description ? h("p", { class: "muted desc" }, m.description.trim()) : "",
       this.vna ? this.vna.el : "",
       cards,

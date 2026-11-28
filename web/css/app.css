@@ -119,8 +119,8 @@ button, .button, input, select, textarea {
 button, .button { padding: 5px 12px; cursor: pointer; display: inline-block; line-height: 1.4; }
 button:hover:not(:disabled), .button:hover { background: var(--surface-2); text-decoration: none; }
 button:disabled, input:disabled, select:disabled { opacity: .5; cursor: not-allowed; }
-button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
-button.primary:hover:not(:disabled) { filter: brightness(1.08); background: var(--accent); }
+button.primary, .button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+button.primary:hover:not(:disabled), .button.primary:hover { filter: brightness(1.08); background: var(--accent); }
 button.danger { color: var(--bad); }
 button.small { padding: 2px 8px; font-size: 12px; }
 button.small.on { background: var(--surface-2); }
@@ -215,6 +215,27 @@ textarea.yaml-edit { font-size: 12.5px; min-height: 420px; background: var(--sur
 
 /* toasts ------------------------------------------------------------------------------------- */
 #toasts { position: fixed; right: 16px; bottom: 16px; display: flex; flex-direction: column; gap: 8px; z-index: 10; max-width: 460px; }
+/* documentation pages */
+.docs-layout { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 14px; align-items: start; }
+.docs-nav { position: sticky; top: 0; }
+.docs-nav h3 { margin: 0 0 6px; }
+.docs-nav ul { list-style: none; margin: 0 0 8px; padding: 0; }
+.docs-nav li a { display: block; padding: 4px 6px; border-radius: 5px; }
+.docs-nav li.cur a { background: var(--surface-2); font-weight: 600; }
+.md { max-width: 980px; line-height: 1.55; overflow-wrap: anywhere; }
+.md h1 { margin-top: 0; }
+.md h2 { margin-top: 28px; padding-bottom: 4px; border-bottom: 1px solid var(--border); }
+.md h3 { margin-top: 20px; }
+.md pre { background: var(--surface-2); border-radius: 6px; padding: 10px 12px; overflow-x: auto; font-size: 12.5px; line-height: 1.45; }
+.md code { background: var(--surface-2); border-radius: 4px; padding: 0 4px; font-size: 0.92em; }
+.md pre code { background: none; padding: 0; font-size: inherit; }
+.md blockquote { margin: 0; padding: 2px 14px; border-left: 3px solid var(--border); color: var(--text-secondary); }
+.md li { margin: 3px 0; }
+.md-table { overflow-x: auto; margin: 10px 0; }
+.md-table td { vertical-align: top; }
+.report td { vertical-align: top; }
+.report details pre { margin: 4px 0 0; white-space: pre-wrap; }
+@media (max-width: 800px) { .docs-layout { grid-template-columns: 1fr; } .docs-nav { position: static; } }
 .toast { background: var(--surface-1); border: 1px solid var(--border); border-left: 4px solid var(--axis); padding: 9px 12px; border-radius: 6px; box-shadow: 0 4px 14px rgba(0,0,0,.15); }
 .toast.ok { border-left-color: var(--good); }
 .toast.error { border-left-color: var(--bad); }
@@ -233,3 +254,29 @@ textarea.yaml-edit { font-size: 12.5px; min-height: 420px; background: var(--sur
 .vna-marker { font-variant-numeric: tabular-nums; }
 .vna-table { max-height: 320px; }
 .bad-text { color: var(--bad); }
+
+/* type wizard -------------------------------------------------------------------------------- */
+button.link { background: none; border: none; padding: 0; color: var(--accent); }
+button.link:hover:not(:disabled) { background: none; text-decoration: underline; }
+.wsteps { display: flex; flex-wrap: wrap; gap: 4px 14px; list-style: none; padding: 0 0 10px; margin: 0 0 12px; border-bottom: 1px solid var(--border); }
+.wsteps li.cur button.link { color: var(--text-primary); font-weight: 600; }
+.wbody h3 { margin: 18px 0 4px; }
+.wbody h4 { margin: 10px 0 4px; font-size: 13px; }
+.whelp { color: var(--text-secondary); font-size: 13px; margin: 4px 0 10px; max-width: 80ch; }
+.wbody > .field, .witem > .field { margin: 8px 0; }
+.wbody textarea { width: 100%; box-sizing: border-box; }
+.wrow { display: flex; gap: 6px; align-items: center; }
+.wrow > input { flex: 1; min-width: 0; }
+.wask { display: inline-flex; gap: 6px; align-items: center; min-width: 0; }
+.wanswer { color: var(--good); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 24ch; }
+.wstyles { display: flex; flex-wrap: wrap; gap: 8px; }
+.wstyles button { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; text-align: left; max-width: 260px; }
+.wstyles button.on { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.wchk { display: inline-flex; gap: 6px; align-items: center; font-size: 13px; }
+.witem { border: 1px solid var(--border); border-radius: var(--radius); padding: 10px 12px; margin: 10px 0; background: var(--surface-2); }
+.witem .card-head h3 { margin: 0; font-size: 14px; }
+.witem .fgrid { margin: 6px 0; }
+.wtable input { width: 100%; box-sizing: border-box; }
+.wproblems { border-left: 3px solid var(--warn); padding: 2px 12px; margin-bottom: 10px; }
+.wproblems ul { margin: 4px 0; padding-left: 18px; }
+.wnav { border-top: 1px solid var(--border); padding-top: 10px; margin-top: 16px; }

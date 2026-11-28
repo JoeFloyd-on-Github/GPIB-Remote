@@ -68,6 +68,8 @@ async def run(cfg):
     registry = Registry(cfg["data_dir"], cfg["builtin_types"], cfg["git"].get("enabled", True))
     await asyncio.get_running_loop().run_in_executor(None, registry.load)
     buses = {b.get("board", 0): make_bus(b, registry) for b in cfg["boards"]}
+    if cfg.get("sim_board") is not None and cfg["sim_board"] not in buses:
+        buses[cfg["sim_board"]] = Bus(SimBackend(cfg["sim_board"], {}, virtual=True))
     hub = Hub()
     manager = Manager(registry, buses, hub, cfg["locks"]["idle_timeout"])
     dispatcher = Dispatcher(buses, registry, manager, hub)

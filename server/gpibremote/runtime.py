@@ -627,10 +627,19 @@ class Manager:
         if bus is None:
             log.error("instance %s: no board %s", raw["id"], raw["address"].get("board", 0))
             return None
-        rt = InstanceRuntime(raw, self.registry.get_type(raw["type"]), bus, self.hub, self.state_dir)
+        dtype = self.registry.get_type(raw["type"])
+        self._place(bus, raw, dtype)
+        rt = InstanceRuntime(raw, dtype, bus, self.hub, self.state_dir)
         self.runtimes[rt.id] = rt
         rt.start()
         return rt
+
+    @staticmethod
+    def _place(bus, raw, dtype):
+        """On a simulated board, an instance's address gets an instrument simulated from its type."""
+        place = getattr(bus.backend, "place", None)
+        if place is not None:
+            place(raw["address"]["pad"], dtype)
 
     def get(self, iid):
         rt = self.runtimes.get(iid)
@@ -651,13 +660,24 @@ class Manager:
 
     def updated(self, raw):
         rt = self.runtimes[raw["id"]]
-        rt.update(raw, self.registry.get_type(raw["type"]))
+        dtype = self.registry.get_type(raw["type"])
+        if (rt.board, rt.pad) != (raw["address"].get("board", 0), raw["address"]["pad"]) or rt.t.ref != dtype.ref:
+            unplace = getattr(rt.bus.backend, "unplace", None)
+            if unplace is not None:
+                unplace(rt.pad)
+        if raw["address"].get("board", 0) != rt.board and raw["address"].get("board", 0) in self.buses:
+            rt.bus = self.buses[raw["address"].get("board", 0)]
+        self._place(rt.bus, raw, dtype)
+        rt.update(raw, dtype)
         self.hub.broadcast({"event": "instance", "op": "updated", "id": raw["id"], "revision": raw["revision"]})
 
     async def deleted(self, iid):
         rt = self.runtimes.pop(iid, None)
         if rt:
             await rt.stop()
+            unplace = getattr(rt.bus.backend, "unplace", None)
+            if unplace is not None:
+                unplace(rt.pad)
         self.hub.broadcast({"event": "instance", "op": "deleted", "id": iid})
 
     async def session_closed(self, session):

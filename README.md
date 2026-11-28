@@ -19,7 +19,11 @@ Windows, Linux or the Pi, including a menu mode and an interactive shell. The we
 **http://192.168.1.157:8080/** does the same from a browser, with live charts of the readings.
 Traces from scopes and analyzers (phase 4) come next.
 
-- [docs/device-type-format.md](docs/device-type-format.md): how to write a device type
+- [docs/adding-a-device.md](docs/adding-a-device.md): adding an instrument, from its manual to a deployed, tested type
+- [docs/device-type-format.md](docs/device-type-format.md): every key of a device type file
+- [docs/simulation-and-testing.md](docs/simulation-and-testing.md): the simulator, the type test, simulated instruments, unit tests and checks on the bench
+- The web client shows all of these under **Docs**, and `gpibctl docs` prints them in the terminal
+- New instrument types can be made step by step with the web client's wizard (**Types > New type (wizard)**)
 - [docs/devices/](docs/devices/README.md): manuals and GPIB notes for each instrument on the bench
 
 ## Layout
@@ -54,7 +58,11 @@ python cli/gpibctl menu bench-psu                    # menu-driven control, with
 python cli/gpibctl shell                             # one connection; `lock` lasts until you quit
 python cli/gpibctl type show agilent.e3631a          # what a type offers
 python cli/gpibctl inst create psu2 hp.6632a 6       # add an instrument
+python cli/gpibctl check psu2                        # read-only check against its type
+python cli/gpibctl type test my-type.yaml            # run a type file against the simulator
+python cli/gpibctl sim hp.3457a                      # an instrument simulated from a type (board 9)
 python cli/gpibctl query 5 "*IDN?"                   # raw GPIB
+python cli/gpibctl docs                              # the guides; e.g. docs format 8, docs --find poll
 python cli/gpibctl -h                                # everything else
 ```
 
