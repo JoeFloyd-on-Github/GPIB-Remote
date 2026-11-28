@@ -154,21 +154,26 @@ textarea { width: 100%; resize: vertical; }
 .lockicon.other { border-color: var(--warn); }
 .lockicon.small { width: 11px; height: 11px; border-width: 2px; border-top-width: 4px; }
 
-/* the control column may shrink below its content: in a narrow card the selects narrow and the
-   buttons wrap instead of spilling past the card's edge */
-.rows { display: grid; grid-template-columns: minmax(90px, 1fr) minmax(80px, auto) minmax(0, auto); align-items: center; column-gap: 12px; }
+/* Each setting is one grid row of three cells. Every cell stretches to the row's height and
+   centres its content, so a row's dividing line is straight across all three. The control column
+   may shrink below its content (a narrow card): selects and inputs narrow rather than wrap or
+   spill past the card's edge. No column gap, so the line is unbroken; cells pad instead. */
+.rows { display: grid; grid-template-columns: minmax(90px, 1fr) minmax(80px, auto) minmax(0, auto); }
 .row { display: contents; }
-.row > * { padding: 7px 0; border-top: 1px solid var(--grid); }
+.row > * { padding: 7px 12px 7px 0; border-top: 1px solid var(--grid); display: flex; flex-wrap: wrap;
+  align-items: center; align-content: center; min-width: 0; }
+.row > :last-child { padding-right: 0; }
 .rows > .row:first-child > * { border-top: none; }
 .subhead { grid-column: 1 / -1; font-size: 12px; color: var(--text-muted); padding: 10px 0 2px; text-transform: uppercase; letter-spacing: .04em; }
 .rlabel { color: var(--text-secondary); }
-.rval-wrap { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; }
+.rval-wrap { align-items: baseline; gap: 6px; }
 .rval { font-variant-numeric: tabular-nums; font-weight: 600; }
 .rval.big { font-size: 17px; }
 .rval.stale { color: var(--text-muted); font-weight: 400; }
 .age { font-size: 11px; color: var(--text-muted); }
-.redit { display: flex; align-items: center; gap: 6px; justify-content: flex-end; flex-wrap: wrap; min-width: 0; }
-.redit select, .redit input { min-width: 0; max-width: 100%; }
+.redit { gap: 6px; justify-content: flex-end; flex-wrap: nowrap; }
+.redit select, .redit input { min-width: 4em; max-width: 100%; flex: 0 1 auto; }
+.redit button, .redit .segs, .redit .chk, .redit .unit { flex: none; }
 .redit .unit { color: var(--text-muted); }
 .chk { display: inline-flex; gap: 4px; align-items: center; color: var(--text-secondary); }
 .segs { display: inline-flex; }
