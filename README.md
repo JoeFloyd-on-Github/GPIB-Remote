@@ -5,6 +5,8 @@ Remote users control instruments from a CLI or a browser client, through device 
 (menus and front panels) defined in versioned, human-readable YAML files.
 Plain TCP (no TLS): for LAN or VPN use only.
 
+- [PROGRESS.md](PROGRESS.md): where the project stands, problems solved, open items, tips
+- [CLAUDE.md](CLAUDE.md): rules and working notes for LLM sessions (also a good summary for people)
 - [docs/PLAN.md](docs/PLAN.md): design and implementation plan
 - [docs/pi-setup.md](docs/pi-setup.md): how the Pi, linux-gpib and the server runtime were set up
 - [docs/protocol.md](docs/protocol.md): the JSON protocol (TCP port 9000, WebSocket on 8080)
