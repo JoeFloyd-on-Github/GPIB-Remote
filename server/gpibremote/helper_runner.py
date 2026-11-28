@@ -29,6 +29,9 @@ class HelperError(Exception):
 
 
 _out = sys.stdout
+# MicroPython's stdout is unbuffered and its flush() calls fsync(), which the sandbox kills, so
+# only CPython (buffered, not sandboxed) flushes.
+_flush = None if _sandbox is not None else getattr(_out, "flush", None)
 _log = []
 
 
@@ -52,9 +55,8 @@ def _send(obj):
     del _log[:]
     _out.write(json.dumps(obj))
     _out.write("\n")
-    fl = getattr(_out, "flush", None)
-    if fl is not None:
-        fl()
+    if _flush is not None:
+        _flush()
 
 
 def _size(v, left):

@@ -75,7 +75,13 @@ set +e
 st=$?
 set -e
 [ "$st" -eq 137 ] || die "a file open inside the sandbox wasn't killed (exit status $st)"
-say "check passed: seccomp strict mode on, no os/time/select/socket/ffi/uctypes, open() killed"
+# The server's runner (server/gpibremote/helper_runner.py) must load a module and answer a call.
+RUNNER=$SRC/server/gpibremote/helper_runner.py
+MOD='{"source": "def f(x, ctx):\n    return x + 1\n"}'
+out=$( { printf '%s\n%s' "$(printf %s "$MOD" | wc -c)" "$MOD"; echo '{"id": 1, "fn": "f", "args": [41, {}]}'; } \
+    | "$BIN" -c "$(cat "$RUNNER")" 2>&1) || die "the runner failed in the sandbox (exit $?): $out"
+echo "$out" | grep -q '"id": 1, "ok": true, "value": 42' || die "the runner's answer in the sandbox: $out"
+say "check passed: seccomp strict mode on, no os/time/select/socket/ffi/uctypes, open() killed, runner answers"
 
 # ---- Install ----------------------------------------------------------------------------------
 sudo install -d -m 755 "$PREFIX"

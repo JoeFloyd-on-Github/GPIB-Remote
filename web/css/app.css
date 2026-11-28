@@ -154,7 +154,9 @@ textarea { width: 100%; resize: vertical; }
 .lockicon.other { border-color: var(--warn); }
 .lockicon.small { width: 11px; height: 11px; border-width: 2px; border-top-width: 4px; }
 
-.rows { display: grid; grid-template-columns: minmax(120px, 1fr) minmax(110px, auto) auto; align-items: center; column-gap: 12px; }
+/* the control column may shrink below its content: in a narrow card the selects narrow and the
+   buttons wrap instead of spilling past the card's edge */
+.rows { display: grid; grid-template-columns: minmax(90px, 1fr) minmax(80px, auto) minmax(0, auto); align-items: center; column-gap: 12px; }
 .row { display: contents; }
 .row > * { padding: 7px 0; border-top: 1px solid var(--grid); }
 .rows > .row:first-child > * { border-top: none; }
@@ -165,7 +167,8 @@ textarea { width: 100%; resize: vertical; }
 .rval.big { font-size: 17px; }
 .rval.stale { color: var(--text-muted); font-weight: 400; }
 .age { font-size: 11px; color: var(--text-muted); }
-.redit { display: flex; align-items: center; gap: 6px; justify-content: flex-end; flex-wrap: wrap; }
+.redit { display: flex; align-items: center; gap: 6px; justify-content: flex-end; flex-wrap: wrap; min-width: 0; }
+.redit select, .redit input { min-width: 0; max-width: 100%; }
 .redit .unit { color: var(--text-muted); }
 .chk { display: inline-flex; gap: 4px; align-items: center; color: var(--text-secondary); }
 .segs { display: inline-flex; }
