@@ -374,11 +374,51 @@ export class AnalyzerDisplay {
     g.strokeStyle = col("--axis");
     g.beginPath(); g.moveTo(cx - R0, cy); g.lineTo(cx + R0, cy); g.stroke();
     g.restore();
+    // A Smith chart scaled out past |gamma| = 1 (scale above 1) has a ring outside the unit circle:
+    // negative resistance. Its grid: the reactance arcs carried on, circles of negative resistance,
+    // and rings of constant |gamma|, labelled.
+    const outer = smith && r0 < R0 - 0.5;
+    const gRings = [], negR = [-0.2, -0.5, -2, -5];
+    if (outer) {
+      const step = fs <= 2 ? 0.5 : fs <= 5 ? 1 : niceCeil(fs / 5);
+      for (let m = (fs <= 2 ? 1.5 : 1 + step); m < fs - 1e-9; m += step) gRings.push(m);
+      g.save();
+      g.beginPath(); g.arc(cx, cy, R0, 0, 2 * Math.PI); g.arc(cx, cy, r0, 0, 2 * Math.PI, true); g.clip("evenodd");
+      g.strokeStyle = col("--grid");
+      for (const x of [0.2, 0.5, 1, 2, 5]) {
+        for (const s of [1, -1]) { g.beginPath(); g.arc(X(1), Y(s / x), r0 / x, 0, 2 * Math.PI); g.stroke(); }
+      }
+      for (const r of negR) {                   // centre r/(1+r), radius 1/|1+r|, all outside the unit circle
+        g.beginPath(); g.arc(X(r / (1 + r)), cy, r0 / Math.abs(1 + r), 0, 2 * Math.PI); g.stroke();
+      }
+      g.setLineDash([3, 3]);
+      for (const m of gRings) { g.beginPath(); g.arc(cx, cy, m * r0, 0, 2 * Math.PI); g.stroke(); }
+      g.setLineDash([]);
+      g.strokeStyle = col("--axis");
+      g.beginPath(); g.moveTo(cx - R0, cy); g.lineTo(cx + R0, cy); g.stroke();
+      g.restore();
+    }
     g.strokeStyle = col("--axis");
     g.beginPath(); g.arc(cx, cy, R0, 0, 2 * Math.PI); g.stroke();
     if (smith && r0 < R0 - 0.5) { g.beginPath(); g.arc(cx, cy, r0, 0, 2 * Math.PI); g.stroke(); }
     g.textAlign = "center"; g.textBaseline = "bottom";
     if (smith) { if (r0 <= R0 + 0.5) for (const r of [0.2, 0.5, 1, 2, 5]) g.fillText(String(r * Z0), X((r - 1) / (r + 1)), cy - 2); }
+    if (outer) {
+      // negative resistances where they cross the real axis inside the chart, in ohms
+      for (const r of negR) {
+        const at = (r - 1) / (r + 1);
+        if (Math.abs(at) * r0 < R0 - 12) g.fillText("−" + Math.abs(r * Z0), X(at), cy - 2);
+      }
+      // |gamma| of each ring (and the outer circle) at the top
+      g.textBaseline = "middle";
+      for (const m of gRings.concat([1, fs])) {
+        const s = numText(Number(m.toPrecision(3)));
+        const y = cy - m * r0, w = g.measureText(s).width + 6;
+        g.fillStyle = col("--surface-1"); g.fillRect(cx - w / 2, y - 7, w, 14);
+        g.fillStyle = col("--text-muted"); g.fillText(s, cx, y);
+      }
+      g.textBaseline = "bottom";
+    }
     else for (const m of [0.2, 0.4, 0.6, 0.8, 1]) g.fillText(numText(Number((m * fs).toPrecision(3))), cx + m * R0, cy - 2);
     g.textAlign = "left"; g.textBaseline = "top";
     g.fillText("outer circle " + numText(Number(fs.toPrecision(4))) + (this.fit ? "   (fit)" : ""), 4, 4);
