@@ -5,7 +5,10 @@
 // "Live" loop or "Read sweep"; readings fetched by anyone else watching update this view too.
 // Scales follow the analyzer's own (per division, reference level and position; in Smith and
 // polar formats the scale is the value at the outer circle), so the view shows what its screen
-// shows; "Fit" scales each panel to its data instead, without changing the analyzer.
+// shows; "Auto scale" scales each panel to its data instead, without changing the analyzer. The
+// display settings are read again with the sweeps (front-panel changes would otherwise go unseen).
+// Auto scale grows at once when the trace leaves the chart, but shrinks only after SHRINK_AFTER
+// sweeps in a row that need less, so a noisy trace doesn't make it jump.
 
 import { h, clear, numText, download, errText } from "./util.js";
 
@@ -22,6 +25,8 @@ const FORMATS = {
   POL: { label: "Polar", unit: "", complex: true },
 };
 const Z0 = 50;
+const SHRINK_AFTER = 5;             // sweeps in a row needing a smaller scale before auto scale shrinks
+const SETTINGS_EVERY = 5000;        // ms between re-reads of the display settings while live
 
 export function hz(v) {
   if (v == null || !isFinite(v)) return "?";
@@ -50,7 +55,9 @@ export class AnalyzerDisplay {
     this.panels = new Map();        // channel -> {el, canvas, tip, title, mk}
     this.live = !!view.app.prefs.vnaLive;
     this.showTable = false;
-    this.fit = !!view.app.prefs.vnaFit;
+    this.fit = !!(view.app.prefs.vnaAuto != null ? view.app.prefs.vnaAuto : view.app.prefs.vnaFit);
+    this.autos = new Map();         // channel -> {kind, cur, smaller, seen}: auto scale state
+    this.settingsAt = 0;            // when the display settings were last read
     this.status = h("span", { class: "muted small" });
     this.liveBtn = h("button", { class: "small", onclick: () => this.setLive(!this.live),
       title: "Read the sweeps continuously while this page is open (each 1601-point sweep takes about a second on the bus)" }, "Live");
@@ -58,11 +65,12 @@ export class AnalyzerDisplay {
     this.tableBox = h("div", { class: "chart-table vna-table", hidden: true });
     this.tableBtn = h("button", { class: "small", onclick: () => this.toggleTable() }, "Table");
     this.fitBtn = h("button", { class: "small", onclick: () => this.setFit(!this.fit),
-      title: "Scale each panel to its trace (this view only; the analyzer's scale is unchanged)" }, "Fit");
+      title: "Scale each panel to its trace, steadily: it grows at once, shrinks only after " + SHRINK_AFTER +
+        " sweeps that need less (this view only; the analyzer's scale is unchanged). Off: the analyzer's own scale." }, "Auto scale");
     this.el = h("div", { class: "card vna" },
       h("div", { class: "card-head" }, h("h2", null, "Display"), this.status, h("span", { class: "spacer" }),
         this.liveBtn, this.fitBtn,
-        h("button", { class: "small", onclick: () => this.readOnce(), title: "Read each channel's present sweep once" }, "Read sweep"),
+        h("button", { class: "small", onclick: () => this.readOnce(true), title: "Read each channel's present sweep (and its display settings) once" }, "Read sweep"),
         this.tableBtn,
         h("button", { class: "small", onclick: () => this.csv(), title: "Download the sweep data as CSV" }, "CSV")),
       this.panelBox, this.tableBox);
@@ -135,14 +143,34 @@ export class AnalyzerDisplay {
 
   setFit(on) {
     this.fit = on;
-    this.view.app.prefs.vnaFit = on;
+    this.view.app.prefs.vnaAuto = on;
     if (this.view.app.savePrefs) this.view.app.savePrefs();
     this.fitBtn.classList.toggle("on", on);
     this.fitBtn.setAttribute("aria-pressed", on);
     this.redraw();
   }
 
-  async readOnce() {
+  // The settings the drawing depends on, read from the analyzer: someone may have changed them on
+  // its front panel, and a stale scale or format would draw the trace wrongly or off the chart.
+  async readSettings() {
+    this.settingsAt = Date.now();
+    const names = [this.d.format, this.d.points, this.d.start, this.d.stop, this.d.scale, this.d.ref_level,
+      this.d.ref_position].filter(Boolean);
+    for (const ch of this.channels) {
+      if (!this.enabled(ch) || this.dead) continue;
+      for (const name of names) {
+        const k = this.key(name, ch);
+        try {
+          const e = await this.view.client.request("dev.get", { instance: this.view.id, key: k });
+          this.view.state[k] = e;
+          this.onEvent(k, e);
+        } catch (err) { /* keep the last value; the sweep read reports trouble */ }
+      }
+    }
+  }
+
+  async readOnce(settings) {
+    if (settings || Date.now() - this.settingsAt > SETTINGS_EVERY) await this.readSettings();
     for (const ch of this.channels) {
       if (!this.enabled(ch) || this.dead) continue;
       const name = this.traceName(ch);
@@ -241,7 +269,7 @@ export class AnalyzerDisplay {
     const css = getComputedStyle(c);
     const col = (n) => css.getPropertyValue(n).trim();
     g.font = "12px " + css.fontFamily;
-    const ctx = { g, col, W, H, ch, F, p, series: col("--series-" + this.slot(ch)),
+    const ctx = { g, col, W, H, ch, F, p, fmt: fmt + " " + (meas || ""), series: col("--series-" + this.slot(ch)),
       markerRead: !!(F.complex && mtext) };    // the analyzer's own marker reading, else worked out from the trace
 
     const data = this.data.get(ch);
@@ -267,18 +295,8 @@ export class AnalyzerDisplay {
     const { g, col, W, H, ch, F, data, n, p } = ctx;
     const vals = data.values;
     let per = this.val(this.d.scale, ctx.ch), ref = this.val(this.d.ref_level, ch), pos = this.val(this.d.ref_position, ch);
-    if (this.fit || !(per > 0) || ref == null) {   // "Fit", or no scale known: fit the data
-      let lo = Infinity, hi = -Infinity;
-      for (const v of vals) if (isFinite(v)) { lo = Math.min(lo, v); hi = Math.max(hi, v); }
-      if (!isFinite(lo)) { lo = -1; hi = 1; }
-      if (hi - lo < 1e-12) { lo -= 1; hi += 1; }
-      // the smallest nice step whose 10 divisions, on a whole number of steps, hold the data
-      per = niceStep((hi - lo) / 10);
-      while (Math.ceil(hi / per - 1e-9) - Math.floor(lo / per + 1e-9) > 10) per = niceStep(per * 1.0001);
-      const b = Math.floor(lo / per + 1e-9), t = Math.ceil(hi / per - 1e-9);
-      const lowDiv = b - Math.floor((10 - (t - b)) / 2);      // centre the data in the spare divisions
-      ref = 0; pos = -lowDiv;
-      if (pos < 0 || pos > 10) { ref = (lowDiv + 5) * per; pos = 5; }
+    if (this.fit || !(per > 0) || ref == null) {   // auto scale, or no scale known: fit the data
+      ({ per, ref, pos } = this.autoScale(ch, "rect " + ctx.fmt, data, fitRect(vals)));
     }
     if (pos == null) pos = 5;
     const top = ref + (10 - pos) * per, bot = ref - pos * per;
@@ -313,7 +331,7 @@ export class AnalyzerDisplay {
     g.textAlign = "center"; g.fillText(hz((start + stop) / 2), (left + R) / 2, B + 6);
     g.textAlign = "right"; g.fillText(hz(stop), R, B + 6);
     g.textAlign = "left"; g.textBaseline = "top";
-    g.fillText(valText(per, F.unit) + "/div   ref " + valText(ref, F.unit) + (this.fit ? "   (fit)" : ""), left + 4, T + 2);
+    g.fillText(valText(per, F.unit) + "/div   ref " + valText(ref, F.unit) + (this.fit ? "   (auto)" : ""), left + 4, T + 2);
 
     g.save();
     g.beginPath(); g.rect(left, T, R - left, B - T); g.clip();
@@ -322,6 +340,9 @@ export class AnalyzerDisplay {
     vals.forEach((v, i) => (i ? g.lineTo(X(i), Y(v)) : g.moveTo(X(i), Y(v))));
     g.stroke();
     g.restore();
+    let inside = 0;
+    for (const v of vals) if (v >= bot && v <= top) inside++;
+    if (n && inside < n) this.offChart(ctx, inside, n, left + 4, T + 18);
     if (ctx.mi != null) this.markerAt(ctx, X(ctx.mi), Math.max(T + 10, Math.min(B, Y(vals[ctx.mi]))));
 
     // hover: crosshair at the nearest point
@@ -341,14 +362,9 @@ export class AnalyzerDisplay {
     const v = data.values;
     const size = Math.min(W - 20, H - 20), R0 = size / 2, cx = W / 2, cy = H / 2;
     // full scale: the value at the outer circle (the analyzer's scale in these formats), or with
-    // "Fit" the largest point; a Smith chart is never drawn smaller than its unit circle
+    // auto scale the largest point; a Smith chart is never drawn smaller than its unit circle
     let fs = Number(this.val(this.d.scale, ch));
-    if (this.fit || !(fs > 0)) {
-      let m = 0;
-      for (let i = 0; i < n; i++) { const a = Math.hypot(v[2 * i], v[2 * i + 1]); if (isFinite(a)) m = Math.max(m, a); }
-      fs = m > 0 ? niceCeil(m * 1.02) : 1;
-      if (smith) fs = Math.max(1, fs);
-    }
+    if (this.fit || !(fs > 0)) fs = this.autoScale(ch, "circle " + ctx.fmt, data, fitCircle(v, n, smith)).fs;
     const r0 = R0 / fs;                           // radius of |gamma| = 1
     const X = (re) => cx + re * r0, Y = (im) => cy - im * r0;
     g.lineWidth = 1;
@@ -421,7 +437,7 @@ export class AnalyzerDisplay {
     }
     else for (const m of [0.2, 0.4, 0.6, 0.8, 1]) g.fillText(numText(Number((m * fs).toPrecision(3))), cx + m * R0, cy - 2);
     g.textAlign = "left"; g.textBaseline = "top";
-    g.fillText("outer circle " + numText(Number(fs.toPrecision(4))) + (this.fit ? "   (fit)" : ""), 4, 4);
+    g.fillText("outer circle " + numText(Number(fs.toPrecision(4))) + (this.fit ? "   (auto)" : ""), 4, 4);
 
     g.save();
     g.beginPath(); g.arc(cx, cy, R0 + 1, 0, 2 * Math.PI); g.clip();
@@ -430,6 +446,9 @@ export class AnalyzerDisplay {
     for (let i = 0; i < n; i++) (i ? g.lineTo(X(v[2 * i]), Y(v[2 * i + 1])) : g.moveTo(X(v[0]), Y(v[1])));
     g.stroke();
     g.restore();
+    let inside = 0;
+    for (let i = 0; i < n; i++) if (Math.hypot(v[2 * i], v[2 * i + 1]) <= fs) inside++;
+    if (n && inside < n) this.offChart(ctx, inside, n, 4, 18);
     if (ctx.mi != null && Math.hypot(X(v[2 * ctx.mi]) - cx, Y(v[2 * ctx.mi + 1]) - cy) <= R0 + 1)
       this.markerAt(ctx, X(v[2 * ctx.mi]), Y(v[2 * ctx.mi + 1]));
     if (ctx.mi != null && !ctx.markerRead) p.mk.textContent = "Marker 1: " + hz(ctx.freq(ctx.mi)) + "   " + this.gammaText(v[2 * ctx.mi], v[2 * ctx.mi + 1], smith)[0];
@@ -451,6 +470,24 @@ export class AnalyzerDisplay {
     p.tip.hidden = true;
   }
 
+  // The auto scale of a channel: the fit of the latest sweep when the present scale no longer holds
+  // the trace (or the format changed), else the present scale until SHRINK_AFTER sweeps in a row
+  // fit a smaller one.
+  autoScale(ch, kind, data, fit) {
+    let a = this.autos.get(ch);
+    if (!a || a.kind !== kind) {
+      a = { kind, cur: fit, smaller: 0, seen: data };
+      this.autos.set(ch, a);
+    } else if (a.seen !== data) {               // a new sweep (not a redraw of the same one)
+      a.seen = data;
+      if (!(fit.vlo >= a.cur.lo - 1e-12 && fit.vhi <= a.cur.hi + 1e-12)) { a.cur = fit; a.smaller = 0; }
+      else if (fit.size < a.cur.size * (1 - 1e-9)) {
+        if (++a.smaller >= SHRINK_AFTER) { a.cur = fit; a.smaller = 0; }
+      } else a.smaller = 0;
+    }
+    return a.cur;
+  }
+
   gammaText(re, im, smith) {
     const mag = Math.hypot(re, im), ang = Math.atan2(im, re) * 180 / Math.PI;
     const rl = mag > 0 ? (-20 * Math.log10(mag)).toFixed(2) + " dB return loss" : "";
@@ -460,6 +497,16 @@ export class AnalyzerDisplay {
     const zr = Z0 * (1 - re * re - im * im) / den, zx = Z0 * (2 * im) / den;
     return [numText(Number(zr.toPrecision(4))) + (zx < 0 ? " − j" : " + j") + numText(Number(Math.abs(zx).toPrecision(4))) + " Ω",
       "|Γ| " + mag.toFixed(4) + " ∠ " + ang.toFixed(1) + "°", rl];
+  }
+
+  // How much of the trace the scale leaves off the chart (the analyzer's own screen clips it too).
+  offChart(ctx, inside, n, x, y) {
+    const { g, col } = ctx;
+    const off = n - inside;
+    g.fillStyle = col("--warn");
+    g.textAlign = "left"; g.textBaseline = "top";
+    g.fillText((inside ? off + " of " + n + " points" : "the whole trace") + " off the chart at this scale" +
+      (this.fit ? "" : " (Auto scale shows it all)"), x, y);
   }
 
   markerAt(ctx, x, y) {
@@ -544,6 +591,34 @@ export class AnalyzerDisplay {
     download(this.view.id + "-sweep-" + new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-") + ".csv",
       lines.join("\n") + "\n", "text/csv");
   }
+}
+
+// A rectangular scale holding the values: the smallest nice step whose 10 divisions, on whole
+// steps, hold them, the data centred in the spare divisions. lo..hi is the range it shows,
+// vlo..vhi the data's.
+function fitRect(vals) {
+  let lo = Infinity, hi = -Infinity;
+  for (const v of vals) if (isFinite(v)) { lo = Math.min(lo, v); hi = Math.max(hi, v); }
+  if (!isFinite(lo)) { lo = -1; hi = 1; }
+  const vlo = lo, vhi = hi;
+  if (hi - lo < 1e-12) { lo -= 1; hi += 1; }
+  let per = niceStep((hi - lo) / 10);
+  while (Math.ceil(hi / per - 1e-9) - Math.floor(lo / per + 1e-9) > 10) per = niceStep(per * 1.0001);
+  const b = Math.floor(lo / per + 1e-9), t = Math.ceil(hi / per - 1e-9);
+  const lowDiv = b - Math.floor((10 - (t - b)) / 2);
+  let ref = 0, pos = -lowDiv;
+  if (pos < 0 || pos > 10) { ref = (lowDiv + 5) * per; pos = 5; }
+  const bot = ref - pos * per;
+  return { per, ref, pos, lo: bot, hi: bot + 10 * per, vlo, vhi, size: per };
+}
+
+// A circular scale (the value at the outer circle) holding every point; never under 1 for Smith.
+function fitCircle(v, n, smith) {
+  let m = 0;
+  for (let i = 0; i < n; i++) { const a = Math.hypot(v[2 * i], v[2 * i + 1]); if (isFinite(a)) m = Math.max(m, a); }
+  let fs = m > 0 ? niceCeil(m * 1.02) : 1;
+  if (smith) fs = Math.max(1, fs);
+  return { fs, lo: -fs, hi: fs, vlo: -m, vhi: m, size: fs };
 }
 
 // the smallest of 1, 2, 5 x 10^k at or above v

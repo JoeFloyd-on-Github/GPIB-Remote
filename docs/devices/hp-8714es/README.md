@@ -116,8 +116,12 @@ Chapter references are to the guide.
   and shows the marker as R + jX (Smith) or magnitude and phase (polar), read from the analyzer.
   Each panel uses the analyzer's scale: per division, reference level and position in the
   rectangular formats; in Smith and polar the scale (`PDIV`) is the value at the outer circle,
-  so with scale 2 a Smith chart shows |gamma| up to 2 (the unit chart at half size). "Fit" scales
-  each panel to its trace in the web view only.
+  so with scale 2 a Smith chart shows |gamma| up to 2 (the unit chart at half size), with a grid
+  of negative resistance and |gamma| rings outside the unit circle. The display settings (format,
+  points, start, stop, scale, reference) are read again on "Read sweep" and every 5 s while live,
+  so front-panel changes show; a panel says when its scale leaves part of the trace off the chart.
+  "Auto scale" scales each panel to its trace in the web view only: it grows at once when the
+  trace leaves the chart and shrinks only after 5 sweeps in a row that need less.
 - IF bandwidth and points are lists of the allowed values; impedance magnitude (`MIMP`) format.
 - Status readouts: measuring, averaging complete, data questionable / limit fail, limit test.
 
