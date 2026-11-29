@@ -3,6 +3,9 @@
 // rectangular (log/linear magnitude, phase, delay, SWR, real, imaginary), Smith chart or polar.
 // The type's `display` section names the readouts and settings used. Traces are read by the
 // "Live" loop or "Read sweep"; readings fetched by anyone else watching update this view too.
+// Scales follow the analyzer's own (per division, reference level and position; in Smith and
+// polar formats the scale is the value at the outer circle), so the view shows what its screen
+// shows; "Fit" scales each panel to its data instead, without changing the analyzer.
 
 import { h, clear, numText, download, errText } from "./util.js";
 
@@ -47,15 +50,18 @@ export class AnalyzerDisplay {
     this.panels = new Map();        // channel -> {el, canvas, tip, title, mk}
     this.live = !!view.app.prefs.vnaLive;
     this.showTable = false;
+    this.fit = !!view.app.prefs.vnaFit;
     this.status = h("span", { class: "muted small" });
     this.liveBtn = h("button", { class: "small", onclick: () => this.setLive(!this.live),
       title: "Read the sweeps continuously while this page is open (each 1601-point sweep takes about a second on the bus)" }, "Live");
     this.panelBox = h("div", { class: "vna-panels" });
     this.tableBox = h("div", { class: "chart-table vna-table", hidden: true });
     this.tableBtn = h("button", { class: "small", onclick: () => this.toggleTable() }, "Table");
+    this.fitBtn = h("button", { class: "small", onclick: () => this.setFit(!this.fit),
+      title: "Scale each panel to its trace (this view only; the analyzer's scale is unchanged)" }, "Fit");
     this.el = h("div", { class: "card vna" },
       h("div", { class: "card-head" }, h("h2", null, "Display"), this.status, h("span", { class: "spacer" }),
-        this.liveBtn,
+        this.liveBtn, this.fitBtn,
         h("button", { class: "small", onclick: () => this.readOnce(), title: "Read each channel's present sweep once" }, "Read sweep"),
         this.tableBtn,
         h("button", { class: "small", onclick: () => this.csv(), title: "Download the sweep data as CSV" }, "CSV")),
@@ -65,6 +71,7 @@ export class AnalyzerDisplay {
     this.onTheme = () => this.redraw();
     this.mq.addEventListener("change", this.onTheme);
     this.build();
+    this.setFit(this.fit);
     this.setLive(this.live);
   }
 
@@ -124,6 +131,15 @@ export class AnalyzerDisplay {
     this.liveBtn.classList.toggle("on", on);
     this.liveBtn.setAttribute("aria-pressed", on);
     if (on && !this.looping) this.loop();
+  }
+
+  setFit(on) {
+    this.fit = on;
+    this.view.app.prefs.vnaFit = on;
+    if (this.view.app.savePrefs) this.view.app.savePrefs();
+    this.fitBtn.classList.toggle("on", on);
+    this.fitBtn.setAttribute("aria-pressed", on);
+    this.redraw();
   }
 
   async readOnce() {
@@ -251,12 +267,18 @@ export class AnalyzerDisplay {
     const { g, col, W, H, ch, F, data, n, p } = ctx;
     const vals = data.values;
     let per = this.val(this.d.scale, ctx.ch), ref = this.val(this.d.ref_level, ch), pos = this.val(this.d.ref_position, ch);
-    if (!(per > 0) || ref == null) {           // no scale known: fit the data
+    if (this.fit || !(per > 0) || ref == null) {   // "Fit", or no scale known: fit the data
       let lo = Infinity, hi = -Infinity;
       for (const v of vals) if (isFinite(v)) { lo = Math.min(lo, v); hi = Math.max(hi, v); }
+      if (!isFinite(lo)) { lo = -1; hi = 1; }
       if (hi - lo < 1e-12) { lo -= 1; hi += 1; }
-      per = niceStep((hi - lo) / 10); pos = 5;
-      ref = Math.round(((hi + lo) / 2) / per) * per;
+      // the smallest nice step whose 10 divisions, on a whole number of steps, hold the data
+      per = niceStep((hi - lo) / 10);
+      while (Math.ceil(hi / per - 1e-9) - Math.floor(lo / per + 1e-9) > 10) per = niceStep(per * 1.0001);
+      const b = Math.floor(lo / per + 1e-9), t = Math.ceil(hi / per - 1e-9);
+      const lowDiv = b - Math.floor((10 - (t - b)) / 2);      // centre the data in the spare divisions
+      ref = 0; pos = -lowDiv;
+      if (pos < 0 || pos > 10) { ref = (lowDiv + 5) * per; pos = 5; }
     }
     if (pos == null) pos = 5;
     const top = ref + (10 - pos) * per, bot = ref - pos * per;
@@ -291,7 +313,7 @@ export class AnalyzerDisplay {
     g.textAlign = "center"; g.fillText(hz((start + stop) / 2), (left + R) / 2, B + 6);
     g.textAlign = "right"; g.fillText(hz(stop), R, B + 6);
     g.textAlign = "left"; g.textBaseline = "top";
-    g.fillText(valText(per, F.unit) + "/div   ref " + valText(ref, F.unit), left + 4, T + 2);
+    g.fillText(valText(per, F.unit) + "/div   ref " + valText(ref, F.unit) + (this.fit ? "   (fit)" : ""), left + 4, T + 2);
 
     g.save();
     g.beginPath(); g.rect(left, T, R - left, B - T); g.clip();
@@ -317,14 +339,24 @@ export class AnalyzerDisplay {
   drawCircular(ctx, smith) {
     const { g, col, W, H, ch, data, n, p } = ctx;
     const v = data.values;
-    const size = Math.min(W - 20, H - 20), r0 = size / 2, cx = W / 2, cy = H / 2;
+    const size = Math.min(W - 20, H - 20), R0 = size / 2, cx = W / 2, cy = H / 2;
+    // full scale: the value at the outer circle (the analyzer's scale in these formats), or with
+    // "Fit" the largest point; a Smith chart is never drawn smaller than its unit circle
+    let fs = Number(this.val(this.d.scale, ch));
+    if (this.fit || !(fs > 0)) {
+      let m = 0;
+      for (let i = 0; i < n; i++) { const a = Math.hypot(v[2 * i], v[2 * i + 1]); if (isFinite(a)) m = Math.max(m, a); }
+      fs = m > 0 ? niceCeil(m * 1.02) : 1;
+      if (smith) fs = Math.max(1, fs);
+    }
+    const r0 = R0 / fs;                           // radius of |gamma| = 1
     const X = (re) => cx + re * r0, Y = (im) => cy - im * r0;
     g.lineWidth = 1;
     g.strokeStyle = col("--grid");
     g.fillStyle = col("--text-muted");
     g.font = "11px " + getComputedStyle(p.canvas).fontFamily;
     g.save();
-    g.beginPath(); g.arc(cx, cy, r0, 0, 2 * Math.PI); g.clip();
+    g.beginPath(); g.arc(cx, cy, smith ? Math.min(r0, R0) : R0, 0, 2 * Math.PI); g.clip();
     if (smith) {
       for (const r of [0.2, 0.5, 1, 2, 5]) {        // constant resistance
         g.beginPath(); g.arc(X(r / (1 + r)), cy, r0 / (1 + r), 0, 2 * Math.PI); g.stroke();
@@ -333,29 +365,33 @@ export class AnalyzerDisplay {
         for (const s of [1, -1]) { g.beginPath(); g.arc(X(1), Y(s / x), r0 / x, 0, 2 * Math.PI); g.stroke(); }
       }
     } else {
-      for (const m of [0.2, 0.4, 0.6, 0.8]) { g.beginPath(); g.arc(cx, cy, m * r0, 0, 2 * Math.PI); g.stroke(); }
+      for (const m of [0.2, 0.4, 0.6, 0.8]) { g.beginPath(); g.arc(cx, cy, m * R0, 0, 2 * Math.PI); g.stroke(); }
       for (let a = 0; a < 180; a += 30) {
         const t = a * Math.PI / 180;
-        g.beginPath(); g.moveTo(X(-Math.cos(t)), Y(-Math.sin(t))); g.lineTo(X(Math.cos(t)), Y(Math.sin(t))); g.stroke();
+        g.beginPath(); g.moveTo(cx - R0 * Math.cos(t), cy + R0 * Math.sin(t)); g.lineTo(cx + R0 * Math.cos(t), cy - R0 * Math.sin(t)); g.stroke();
       }
     }
     g.strokeStyle = col("--axis");
-    g.beginPath(); g.moveTo(cx - r0, cy); g.lineTo(cx + r0, cy); g.stroke();
+    g.beginPath(); g.moveTo(cx - R0, cy); g.lineTo(cx + R0, cy); g.stroke();
     g.restore();
     g.strokeStyle = col("--axis");
-    g.beginPath(); g.arc(cx, cy, r0, 0, 2 * Math.PI); g.stroke();
+    g.beginPath(); g.arc(cx, cy, R0, 0, 2 * Math.PI); g.stroke();
+    if (smith && r0 < R0 - 0.5) { g.beginPath(); g.arc(cx, cy, r0, 0, 2 * Math.PI); g.stroke(); }
     g.textAlign = "center"; g.textBaseline = "bottom";
-    if (smith) for (const r of [0.2, 0.5, 1, 2, 5]) g.fillText(String(r * Z0), X((r - 1) / (r + 1)), cy - 2);
-    else for (const m of [0.2, 0.4, 0.6, 0.8, 1]) g.fillText(String(m), X(m), cy - 2);
+    if (smith) { if (r0 <= R0 + 0.5) for (const r of [0.2, 0.5, 1, 2, 5]) g.fillText(String(r * Z0), X((r - 1) / (r + 1)), cy - 2); }
+    else for (const m of [0.2, 0.4, 0.6, 0.8, 1]) g.fillText(numText(Number((m * fs).toPrecision(3))), cx + m * R0, cy - 2);
+    g.textAlign = "left"; g.textBaseline = "top";
+    g.fillText("outer circle " + numText(Number(fs.toPrecision(4))) + (this.fit ? "   (fit)" : ""), 4, 4);
 
     g.save();
-    g.beginPath(); g.arc(cx, cy, r0 + 1, 0, 2 * Math.PI); g.clip();
+    g.beginPath(); g.arc(cx, cy, R0 + 1, 0, 2 * Math.PI); g.clip();
     g.strokeStyle = ctx.series; g.lineWidth = 2; g.lineJoin = "round";
     g.beginPath();
     for (let i = 0; i < n; i++) (i ? g.lineTo(X(v[2 * i]), Y(v[2 * i + 1])) : g.moveTo(X(v[0]), Y(v[1])));
     g.stroke();
     g.restore();
-    if (ctx.mi != null) this.markerAt(ctx, X(v[2 * ctx.mi]), Y(v[2 * ctx.mi + 1]));
+    if (ctx.mi != null && Math.hypot(X(v[2 * ctx.mi]) - cx, Y(v[2 * ctx.mi + 1]) - cy) <= R0 + 1)
+      this.markerAt(ctx, X(v[2 * ctx.mi]), Y(v[2 * ctx.mi + 1]));
     if (ctx.mi != null && !ctx.markerRead) p.mk.textContent = "Marker 1: " + hz(ctx.freq(ctx.mi)) + "   " + this.gammaText(v[2 * ctx.mi], v[2 * ctx.mi + 1], smith)[0];
 
     const hv = this.hover.get(ch);
@@ -468,6 +504,12 @@ export class AnalyzerDisplay {
     download(this.view.id + "-sweep-" + new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-") + ".csv",
       lines.join("\n") + "\n", "text/csv");
   }
+}
+
+// the smallest of 1, 2, 5 x 10^k at or above v
+function niceCeil(v) {
+  const mag = Math.pow(10, Math.floor(Math.log10(v)));
+  return [1, 2, 5, 10].map((m) => m * mag).find((s) => s >= v * (1 - 1e-9)) || 10 * mag;
 }
 
 function niceStep(raw) {

@@ -114,6 +114,10 @@ Chapter references are to the guide.
   so the analyzer is back in ASCII after each transfer.
 - The web display draws Smith and polar charts from the formatted trace (what the analyzer shows),
   and shows the marker as R + jX (Smith) or magnitude and phase (polar), read from the analyzer.
+  Each panel uses the analyzer's scale: per division, reference level and position in the
+  rectangular formats; in Smith and polar the scale (`PDIV`) is the value at the outer circle,
+  so with scale 2 a Smith chart shows |gamma| up to 2 (the unit chart at half size). "Fit" scales
+  each panel to its trace in the web view only.
 - IF bandwidth and points are lists of the allowed values; impedance magnitude (`MIMP`) format.
 - Status readouts: measuring, averaging complete, data questionable / limit fail, limit test.
 
