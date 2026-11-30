@@ -1,0 +1,514 @@
+schema: 1
+type: hp.3589a
+version: '1.0.1'
+title: HP 3589A Spectrum/Network Analyzer
+manufacturer: Hewlett-Packard
+model: 3589A
+verified: false         # from the HP-IB Programmer's Reference, read-only Check on the bench; see docs/devices/hp-3589a
+description: >
+  10 Hz - 150 MHz swept spectrum, narrow band zoom (FFT) and network analyzer with a tracking
+  source and two traces (A and B). One sweep is shared by both traces; each trace has its own
+  result, format and scale. Settings are read back from the analyzer. Traces (always 401 points)
+  are read in binary and drawn by the web client as the analyzer's screen.
+references:
+  - HP 3589A HP-IB Programmer's Reference, 03589-90026, March 1995 (docs/devices/hp-3589a/manuals)
+notes: >
+  The measurement type (INST:SEL) changes many other settings, so choose it first. Smith chart is
+  the polar format with the Smith graticule (DISP:GRAT:TYPE SCH). Commands are overlapped, so the
+  server waits for *OPC? after the sweep settings. INIT and INIT:CONT have no effect on this
+  analyzer (it is always continuously initiated); ABOR restarts the measurement and *OPC? answers
+  once it is complete (all averages, with rms or vector averaging). Traces are read with
+  FORM REAL,32 and the format is set back to the preset ASC,3 in the same message.
+
+connection:
+  eos: "\n"
+  write_termination: "\n"
+  timeout: 5s
+
+identify:
+  probe: '*IDN?'        # the bench unit: HEWLETT-PACKARD,3589A,3129A00381,A.00.02 (ID? isn't supported)
+  match: '^"?HEWLETT-PACKARD,3589A,'
+
+complete:                # overlapped commands (Programmer's Reference ch. 2)
+  query: '*OPC?'
+  timeout: 60s
+
+errors:
+  query: 'SYST:ERR?'     # -NNN,"message"; the queue holds 20
+  none: '^\+?0,'
+  check_after_set: true
+
+# The traces: CALC, DISP, MARK and TRAC take a trace suffix (1 = A, 2 = B), so no select command.
+channels:
+  list:
+    CH1: {label: 'Trace A', n: 1}
+    CH2: {label: 'Trace B', n: 2}
+
+controls:
+  instrument:
+    wait: true
+    kind: enum
+    label: Measurement type
+    description: Swept spectrum, narrow band zoom (FFT) or network. Changes many other settings.
+    set: 'INST:SEL {value}'
+    get: 'INST:SEL?'
+    rereads: [start, stop, center, span, rbw, sweep_time]
+    options:
+      SWEP: {label: Swept spectrum, match: '^"?(POW:)?SWEP'}
+      FFT:  {label: Narrow band zoom, match: '^"?(POW:)?FFT'}
+      NETW: {label: Network, match: '^"?(POW:)?NETW'}
+  source_output:
+    wait: true
+    kind: bool
+    label: Source output
+    description: The tracking source on or off (off is about -100 dBm).
+    set: 'SOUR:OUTP {value}'
+    get: 'SOUR:OUTP?'
+    values: {'on': 'ON', 'off': 'OFF'}
+  source_power:
+    wait: true
+    kind: number
+    label: Source amplitude
+    unit: dBm
+    resolution: 0.1
+    min: -56.7
+    max: 15
+    set: 'SOUR:POW {value}'
+    get: 'SOUR:POW?'
+  start:
+    wait: true
+    kind: number
+    label: Start frequency
+    unit: Hz
+    resolution: 1
+    min: 0
+    max: 150000000
+    set: 'FREQ:STAR {value}'
+    get: 'FREQ:STAR?'
+    rereads: [center, span]
+  stop:
+    wait: true
+    kind: number
+    label: Stop frequency
+    unit: Hz
+    resolution: 1
+    min: 0
+    max: 150000000
+    set: 'FREQ:STOP {value}'
+    get: 'FREQ:STOP?'
+    rereads: [center, span]
+  center:
+    wait: true
+    kind: number
+    label: Center frequency
+    unit: Hz
+    resolution: 1
+    min: 0
+    max: 150000000
+    set: 'FREQ:CENT {value}'
+    get: 'FREQ:CENT?'
+    rereads: [start, stop]
+  span:
+    wait: true
+    kind: number
+    label: Span
+    description: 0 (zero span, amplitude against time) or 10 Hz to 150 MHz; 1.22 Hz to 40 kHz in narrow band zoom.
+    unit: Hz
+    resolution: 1
+    min: 0
+    max: 150000000
+    set: 'FREQ:SPAN {value}'
+    get: 'FREQ:SPAN?'
+    rereads: [start, stop]
+  rbw:
+    wait: true
+    kind: number
+    label: Resolution bandwidth
+    description: >
+      1.1, 2.3, 4.5, 9.1, 18, 36, 73, 150, 290, 580, 1200, 2300, 4600, 9100 or 17000 Hz (the
+      analyzer takes the nearest). Setting it turns bandwidth coupling off.
+    unit: Hz
+    resolution: 0.1
+    min: 1.1
+    max: 17000
+    set: 'BAND {value}'
+    get: 'BAND?'
+    rereads: [bw_coupling, vbw, sweep_time]
+  bw_coupling:
+    wait: true
+    kind: bool
+    label: Bandwidth coupling
+    description: Resolution and video bandwidth and sweep time follow the span.
+    set: 'BAND:AUTO {value}'
+    get: 'BAND:AUTO?'
+    values: {'on': 'ON', 'off': 'OFF'}
+    rereads: [rbw, vbw, sweep_time]
+  vbw_on:
+    wait: true
+    kind: bool
+    label: Video filter
+    set: 'BAND:VID:STAT {value}'
+    get: 'BAND:VID:STAT?'
+    values: {'on': 'ON', 'off': 'OFF'}
+  vbw:
+    wait: true
+    kind: number
+    label: Video bandwidth
+    unit: Hz
+    resolution: 0.001
+    min: 0.019
+    max: 26248
+    set: 'BAND:VID {value}'
+    get: 'BAND:VID?'
+  sweep_time:
+    wait: true
+    kind: number
+    label: Sweep time
+    unit: s
+    resolution: 0.001
+    min: 0.001
+    max: 1718000
+    set: 'SWE:TIME {value}'
+    get: 'SWE:TIME?'
+  sweep_spacing:
+    wait: true
+    kind: enum
+    label: Sweep spacing
+    description: Logarithmic only in network measurements.
+    set: 'SWE:SPAC {value}'
+    get: 'SWE:SPAC?'
+    options:
+      LIN: {label: Linear}
+      LOG: {label: Logarithmic}
+  detector:
+    wait: true
+    kind: enum
+    label: Detector
+    description: Peak for swept spectrum, sample for network measurements with the source.
+    set: 'DET {value}'
+    get: 'DET?'
+    options:
+      POS:  {label: Peak}
+      SAMP: {label: Sample}
+  averaging:
+    wait: true
+    kind: bool
+    label: Averaging
+    set: 'AVER {value}'
+    get: 'AVER?'
+    values: {'on': 'ON', 'off': 'OFF'}
+  average_count:
+    wait: true
+    kind: number
+    label: Averages
+    min: 1
+    max: 1024
+    format: '%d'
+    set: 'AVER:COUN {value}'
+    get: 'AVER:COUN?'
+  average_type:
+    wait: true
+    kind: enum
+    label: Average type
+    set: 'AVER:TYPE {value}'
+    get: 'AVER:TYPE?'
+    options:
+      RMS:  {label: RMS (video)}
+      VECT: {label: Vector}
+      MAX:  {label: Peak hold}
+  input_impedance:
+    wait: true
+    kind: enum
+    label: Input impedance
+    set: 'INP:IMP {value}'
+    get: 'INP:IMP?'          # +5.00E+1
+    options:
+      '50':      {label: 50 ohm}
+      '75':      {label: 75 ohm}
+      '1000000': {label: 1 Mohm, token: '1E6'}
+  input_range:
+    wait: true
+    kind: number
+    label: Input range
+    unit: dBm
+    resolution: 0.01
+    min: -20
+    max: 21.76
+    set: 'POW:RANG {value}'
+    get: 'POW:RANG?'
+    rereads: [autorange]
+  autorange:
+    wait: true
+    kind: bool
+    label: Autorange
+    description: Not in network measurements.
+    set: 'POW:RANG:AUTO {value}'
+    get: 'POW:RANG:AUTO?'
+    values: {'on': 'ON', 'off': 'OFF'}
+  screen_format:
+    kind: enum
+    label: Screen
+    set: 'SCR:FORM {value}'
+    get: 'SCR:FORM?'
+    options:
+      SING: {label: Single (active trace)}
+      ULOW: {label: Upper / lower}
+      FBAC: {label: Front / back (overlaid)}
+  active_trace:
+    kind: enum
+    label: Active trace
+    set: 'SCR:ACT {value}'
+    get: 'SCR:ACT?'
+    options:
+      A: {label: Trace A}
+      B: {label: Trace B}
+  measurement:
+    kind: enum
+    per_channel: true
+    label: Result
+    description: What the trace shows. Network results need the network measurement type.
+    set: 'DISP{channel.n}:RES {value}'
+    get: 'DISP{channel.n}:RES?'
+    rereads: [format, scale, ref_level]
+    options:
+      SPEC: {label: 'Spectrum (input)', match: '^"?(SPEC|INP)"?$'}
+      TRAN: {label: 'Transmission (normalized)', match: '^"?(TRAN|XMSN|NORM)"?$'}
+      REFL: {label: 'Reflection (normalized)', match: '^"?REFL"?$'}
+      VSWR: {label: 'VSWR', match: '^"?VSWR"?$'}
+      IMP:  {label: 'Impedance', match: '^"?IMP"?$'}
+      S11:  {label: 'S11', match: '^"?S11"?$'}
+      S21:  {label: 'S21', match: '^"?S21"?$'}
+      S12:  {label: 'S12', match: '^"?S12"?$'}
+      S22:  {label: 'S22', match: '^"?S22"?$'}
+  format:
+    kind: enum
+    per_channel: true
+    label: Format
+    set: 'CALC{channel.n}:FORM {value}'
+    get: 'CALC{channel.n}:FORM?'
+    rereads: [scale, ref_level, marker_value]
+    options:
+      MLOG: {label: Log magnitude}
+      MLIN: {label: Linear magnitude}
+      PHAS: {label: Phase}
+      UPH:  {label: Unwrapped phase}
+      GDEL: {label: Group delay}
+      POL:  {label: Polar / Smith chart}
+      REAL: {label: Real}
+      IMAG: {label: Imaginary}
+  graticule:
+    kind: enum
+    per_channel: true
+    label: Polar graticule
+    description: Smith chart or polar, used in the polar format.
+    set: 'DISP{channel.n}:GRAT:TYPE {value}'
+    get: 'DISP{channel.n}:GRAT:TYPE?'
+    options:
+      POL: {label: Polar}
+      SCH: {label: Smith chart}
+  scale:
+    kind: number
+    per_channel: true
+    label: Scale per division
+    description: 10 divisions (5 on the split screen), 4 in polar; none on a Smith chart.
+    set: 'DISP{channel.n}:Y:PDIV {value}'
+    get: 'DISP{channel.n}:Y:PDIV?'
+  ref_level:
+    kind: number
+    per_channel: true
+    label: Reference level
+    set: 'DISP{channel.n}:Y:RLEV {value}'
+    get: 'DISP{channel.n}:Y:RLEV?'
+    rereads: [ref_tracking]
+  ref_position:
+    kind: number
+    per_channel: true
+    label: Reference position
+    description: Height of the reference line, 0 (bottom) to 100 (top) percent.
+    unit: '%'
+    min: 0
+    max: 100
+    format: '%d'
+    set: 'DISP{channel.n}:Y:RPOS {value}'
+    get: 'DISP{channel.n}:Y:RPOS?'
+  ref_tracking:
+    kind: bool
+    per_channel: true
+    label: Reference level tracks range
+    set: 'DISP{channel.n}:Y:RLEV:AUTO {value}'
+    get: 'DISP{channel.n}:Y:RLEV:AUTO?'
+    values: {'on': 'ON', 'off': 'OFF'}
+  marker:
+    kind: bool
+    label: Markers
+    description: Off turns off every marker and marker function on both traces.
+    set: 'MARK:STAT {value}'
+    get: 'MARK:STAT?'
+    values: {'on': 'ON', 'off': 'OFF'}
+  marker_freq:
+    kind: number
+    per_channel: true
+    label: Marker frequency
+    unit: Hz
+    resolution: 1
+    min: 0
+    max: 150000000
+    set: 'MARK{channel.n}:X {value}'
+    get: 'MARK{channel.n}:X?'
+    rereads: [marker_value]
+
+readouts:
+  marker_value:
+    per_channel: true
+    label: Marker value
+    description: In the trace's reference level unit (dBm, V, degrees ...).
+    query: 'MARK{channel.n}:Y?'
+    unless: {format: [POL]}
+    poll: 2s
+  marker_complex:
+    per_channel: true
+    label: Marker (polar / Smith)
+    description: Magnitude, phase or real, imaginary, as the analyzer's marker readout is set.
+    query: 'MARK{channel.n}:Y:COMP?'
+    parse: text
+    only: {format: [POL]}
+  trace:
+    per_channel: true
+    label: Trace (displayed)
+    description: >
+      The displayed data: 401 values in the trace's format (dBm, degrees ...), or 401 real,
+      imaginary pairs in polar and Smith chart.
+    query: 'FORM REAL,32;:CALC{channel.n}:DATA?;:FORM ASC,3'
+    block: float32
+    parse: list
+  trace_data:
+    per_channel: true
+    label: Trace (measurement data)
+    description: Before the coordinate transform, in Vrms; real, imaginary pairs for network data.
+    query: 'FORM REAL,32;:TRAC{channel.n}:DATA?;:FORM ASC,3'
+    block: float32
+    parse: list
+  noise_bandwidth:
+    label: Noise bandwidth
+    unit: Hz
+    query: 'BAND:NOIS?'
+  operation:
+    label: Operation status
+    query: 'STAT:OPER:COND?'
+    parse: int
+  operation_bits:
+    label: Operation
+    parse: text
+    decode: {readout: operation, bits: {1: CALIBRATING, 2: SETTLING, 4: RANGING, 8: SWEEPING,
+             16: MEASURING, 32: WAITING_TRIGGER, 64: WAITING_ARM, 256: AVERAGING}, none: idle}
+  power_status:
+    label: Questionable power
+    description: Overloads, a sweep too fast for calibrated results, tripped protection relays.
+    query: 'STAT:QUES:POW:COND?'
+    parse: int
+    poll: 5s
+  power_bits:
+    label: Input / source
+    parse: text
+    decode: {readout: power_status, bits: {1: INPUT_OVERLOAD, 2: UNCAL_OVERSWEEP, 4: INPUT_TRIPPED,
+             8: SOURCE_TRIPPED, 16: ADC_OVERLOAD}, none: ok}
+  frequency_status:
+    label: Questionable frequency
+    query: 'STAT:QUES:FREQ:COND?'
+    parse: int
+  frequency_bits:
+    label: Frequency
+    parse: text
+    decode: {readout: frequency_status, bits: {1: SPAN_UNCAL, 2: LO_UNLOCKED, 4: REF_UNLOCKED}, none: ok}
+
+actions:
+  restart:
+    label: Restart measurement
+    description: ABOR starts a new measurement; answers once it is complete (all averages with rms or vector averaging).
+    send: ['ABOR']
+    wait: true
+  autoscale:
+    per_channel: true
+    label: Autoscale
+    send: ['DISP{channel.n}:Y:AUTO ONCE']
+    refresh: true
+  marker_to_max:
+    per_channel: true
+    label: Marker to peak
+    send: ['MARK{channel.n}:MAX']
+    refresh: true
+  marker_to_min:
+    per_channel: true
+    label: Marker to minimum
+    send: ['MARK{channel.n}:MIN']
+    refresh: true
+  clear_input_trip:
+    label: Reset input protection
+    description: Closes the input-protection relay after an overload tripped it.
+    send: ['INP:TRIP:CLE']
+    confirm: true
+  clear_source_trip:
+    label: Reset source protection
+    description: Closes the source-protection relay after it tripped.
+    send: ['SOUR:OUTP:PROT:CLE']
+    confirm: true
+  preset:
+    label: Preset
+    description: SYST:PRES. Every setting to its preset value; limit, data and math registers and calibrations are kept.
+    send: ['SYST:PRES']
+    confirm: true
+    wait: true
+    refresh: true
+  clear_status:
+    label: Clear status and errors
+    send: ['*CLS']
+
+safe_off: ['SOUR:OUTP OFF']
+
+display:                 # drawn by the web client as the analyzer's screen
+  kind: network_analyzer
+  formatted: trace
+  formatted_complex: true   # in polar and Smith chart the displayed trace is real, imaginary pairs
+  points: 401               # every trace has 401 points
+  start: start
+  stop: stop
+  format: format
+  smith: {graticule: [SCH]} # the polar format with the Smith graticule
+  measurement: measurement
+  scale: scale
+  ref_level: ref_level
+  ref_position: ref_position
+  ref_position_per_division: 10   # RPOS is in percent
+  circle_scale: ref_level   # polar: the reference level is the outer circle (4 divisions of PDIV)
+  smith_scale: 1            # the Smith chart has no scale: always the unit chart
+  marker: marker
+  marker_freq: marker_freq
+  marker_value: marker_value
+
+menu:
+  - Measurement: [instrument, start, stop, center, span, rbw, bw_coupling, vbw_on, vbw, sweep_time,
+                  sweep_spacing, detector, averaging, average_count, average_type, restart]
+  - Input: [input_impedance, input_range, autorange, clear_input_trip]
+  - Source: [source_output, source_power, clear_source_trip]
+  - Screen: [screen_format, active_trace, marker]
+  - '{channel}': [measurement, format, graticule, scale, ref_level, ref_position, ref_tracking, autoscale]
+  - 'Marker {channel}': [marker_freq, marker_value, marker_complex, marker_to_max, marker_to_min]
+  - Status: [operation_bits, power_bits, frequency_bits, noise_bandwidth]
+  - System: [preset, clear_status]
+
+sim:
+  identity: 'HEWLETT-PACKARD,3589A,3129A00381,A.00.02'
+  state: {instrument: SWEP, start: 100000, stop: 150000000, center: 75050000, span: 149900000,
+          rbw: 17000, bw_coupling: true, vbw: 26200, sweep_time: 0.2, detector: POS, average_count: 10,
+          input_impedance: '50', autorange: true, screen_format: SING, active_trace: A,
+          measurement: SPEC, format: MLOG, graticule: POL, scale: 10, ref_level: 0, ref_position: 100,
+          ref_tracking: true, marker: true, marker_freq: 75100000, source_power: -10}
+  readouts:
+    marker_value: {value: -42.5, noise: 0.1}
+    marker_complex: {value: '+4.20E-1,-6.30E+1'}
+    noise_bandwidth: {value: 19125}
+    operation: {value: 24}
+    power_status: {value: 0}
+    frequency_status: {value: 0}
+    trace: {sweep: 401, complex_when: {format: [POL]}}
+    trace_data: {sweep: 401}

@@ -1,6 +1,6 @@
 # HP 3589A spectrum/network analyzer (10 Hz - 150 MHz)
 
-Type `hp.3589a` 1.0.0, written from the HP-IB Programmer's Reference and checked read-only on the
+Type `hp.3589a` 1.0.1 (1.0.0 drew the Smith chart at the polar scale), written from the HP-IB Programmer's Reference and checked read-only on the
 bench unit (2026-11-29). Bench unit at GPIB address 30 (instance `sa3589`), firmware A.00.02.
 
 ## Sources
@@ -126,9 +126,12 @@ Status bits (chapter 5):
 - `DISP<n>:RES REFL` in network mode was refused: `-221,"Settings conflict; NORM REFL COEF
   Measurement Required (See SWEPT NETWORK under Meas Type)"`; the result stayed S21.
 
+- **Polar and Smith scale:** in polar format with the Smith graticule, trace A read PDIV 0.001
+  and reference level 0.004 (4 divisions of 0.001: the reference level is the polar chart's
+  outer circle), with the data at |gamma| 0.99-1.01. The Smith chart has no scale (the manual:
+  the graticule has no divisions), so type 1.0.1 draws it as the unit chart (`smith_scale: 1`);
+  1.0.0 took the reference level and put the unit circle 250 times outside the chart.
+
 ## Still to check on the bench
 
-- What the outer circle of the polar and Smith displays is: the reference level, 4 x the
-  per-division value, or always 1 for Smith. This needs the format changed, so it isn't
-  read-only.
 - The units of the polar data in each result (ratio or volts).

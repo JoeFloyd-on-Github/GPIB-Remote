@@ -381,7 +381,8 @@ export class AnalyzerDisplay {
     const size = Math.min(W - 20, H - 20), R0 = size / 2, cx = W / 2, cy = H / 2;
     // full scale: the value at the outer circle (the analyzer's scale in these formats), or with
     // auto scale the largest point; a Smith chart is never drawn smaller than its unit circle
-    let fs = Number(this.val(this.d.circle_scale || this.d.scale, ch));
+    // (an analyzer whose Smith chart has no scale gives display.smith_scale: 1)
+    let fs = smith && this.d.smith_scale ? this.d.smith_scale : Number(this.val(this.d.circle_scale || this.d.scale, ch));
     if (this.fit || !(fs > 0)) fs = this.autoScale(ch, "circle " + ctx.fmt, data, fitCircle(v, n, smith)).fs;
     const r0 = R0 / fs;                           // radius of |gamma| = 1
     const X = (re) => cx + re * r0, Y = (im) => cy - im * r0;

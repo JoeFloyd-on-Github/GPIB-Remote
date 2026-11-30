@@ -448,13 +448,14 @@ class Phase4Types(unittest.TestCase):
 
     def test_display_fixed_points_smith_and_global_sweep(self):
         """The 3589A: 401 points always, Smith as polar + graticule, RPOS in percent, one sweep."""
-        raw = self.raw("hp.3589a", "1.0.0")
+        raw = self.raw("hp.3589a", "1.0.1")
         self.assertEqual(validate(raw), [])
         self.assertFalse(raw["controls"]["start"].get("per_channel"))   # global settings are allowed
         for change, msg in (
                 (lambda d: d.update(points=1), "display.points: a control, or a whole number"),
                 (lambda d: d.update(points="nope"), "display.points: 'nope' is not one of"),
                 (lambda d: d.update(ref_position_per_division=0), "ref_position_per_division: a positive number"),
+                (lambda d: d.update(smith_scale=-1), "display.smith_scale: a positive number"),
                 (lambda d: d.update(smith={"nope": ["SCH"]}), "display.smith: 'nope' is not one of"),
                 (lambda d: d.update(smith={"graticule": ["XYZ"]}), "display.smith.graticule: 'XYZ' is not an option"),
                 (lambda d: d.update(smith=[]), "display.smith: {control: [values]}"),
@@ -469,7 +470,7 @@ class Phase4Types(unittest.TestCase):
         """sim.readouts.X.sweep: a number of points instead of a control."""
         from gpibremote.backends.sim import TypeSimInstrument
         from gpibremote.devicetypes import DeviceType
-        inst = TypeSimInstrument(DeviceType(_read(os.path.join(BUILTIN, "hp.3589a", "1.0.0.yaml")), builtin=True))
+        inst = TypeSimInstrument(DeviceType(_read(os.path.join(BUILTIN, "hp.3589a", "1.0.1.yaml")), builtin=True))
         self.assertEqual(len(inst._readout("trace", "CH1", binary=False).split(",")), 401)
         inst.state[("format", "CH1")] = "POL"
         self.assertEqual(len(inst._readout("trace", "CH1", binary=False).split(",")), 802)

@@ -33,7 +33,7 @@ All on GPIB board 0 of the Pi.
 | 8 | Agilent E3631A supply | `e3631a` | `agilent.e3631a` 1.1.0 | yes | Settings, output, tracking (phases 1 to 3) | none yet (see open items) |
 | 16 | HP 8714ES network analyzer | `vna` | `hp.8714es` 1.3.0 | no | Every query (firmware E.06.02); binary traces, *OPC? waits, single sweep | [hp-8714es](docs/devices/hp-8714es/README.md) |
 | 17 | HP 3456A DVM | `dmm17` | `hp.3456a` 1.0.0 | no | Registers, triggered readings | [hp-3456a](docs/devices/hp-3456a/README.md) |
-| 30 | HP 3589A spectrum/network analyzer | `sa3589` | `hp.3589a` 1.0.0 | no | Check (all settings and readouts, binary traces) and the web display, read-only; settings not yet changed from here. This unit reports its LO unlocked (error -240 every ~2.5 s) | [hp-3589a](docs/devices/hp-3589a/README.md) |
+| 30 | HP 3589A spectrum/network analyzer | `sa3589` | `hp.3589a` 1.0.1 | no | Check (all settings and readouts, binary traces) and the web display, read-only; settings not yet changed from here. This unit reports its LO unlocked (error -240 every ~2.5 s) | [hp-3589a](docs/devices/hp-3589a/README.md) |
 | 23 | HP 3457A DMM | `dmm3457` | `hp.3457a` 1.3.1 | no | DC volts and ohms (7.5 digits, NPLC 100); AC not yet | [hp-3457a](docs/devices/hp-3457a/README.md) |
 
 The E3631A was at address 5 in the first sessions; the 6632A has that address now. Check with
