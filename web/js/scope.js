@@ -59,6 +59,8 @@ export class ScopeDisplay {
       title: "Show A/B measurement cursors (click on the graticule to place A and B)" }, "Cursors");
     this.cursorBar = h("div", { class: "muted small", style: "margin-top:6px", hidden: !this.cursors });
     this.tableBtn = h("button", { class: "small", onclick: () => this.toggleTable() }, "Table");
+    this.xyCanvas = h("canvas", { class: "scope-canvas" });
+    this.xyWrap = h("div", { class: "vna-wrap", style: "margin-bottom:8px", hidden: !this.xyMode }, this.xyCanvas);
     this.canvas = h("canvas", { class: "scope-canvas" });
     this.tip = h("div", { class: "vna-tip", hidden: true });
     this.wrap = h("div", { class: "vna-wrap" }, this.canvas, this.tip);
@@ -73,6 +75,7 @@ export class ScopeDisplay {
         this.tableBtn,
         h("button", { class: "small", onclick: () => this.csv(), title: "Download time-aligned waveforms as CSV" }, "CSV")),
       this.legend,
+      this.xyWrap,
       this.wrap,
       this.cursorBar,
       this.fftWrap,
@@ -89,7 +92,7 @@ export class ScopeDisplay {
       this.redraw();
     });
     this.canvas.addEventListener("click", (e) => {
-      if (!this.cursors || this.xyMode) return;
+      if (!this.cursors) return;
       const r = this.canvas.getBoundingClientRect();
       const padL = 44, padR = 16, gw = Math.max(1, r.width - padL - padR);
       const frac = Math.max(0, Math.min(1, (e.clientX - r.left - padL) / gw));
@@ -266,6 +269,7 @@ export class ScopeDisplay {
     this.xyBtn.classList.toggle("on", this.xyMode);
     this.xyXSel.hidden = !this.xyMode;
     this.xyYSel.hidden = !this.xyMode;
+    this.xyWrap.hidden = !this.xyMode;
     this.redraw();
   }
 
@@ -273,7 +277,7 @@ export class ScopeDisplay {
     this.cursors = !!on;
     this.view.app.prefs.scopeCursors = this.cursors;
     this.curBtn.classList.toggle("on", this.cursors);
-    this.cursorBar.hidden = !this.cursors || this.xyMode;
+    this.cursorBar.hidden = !this.cursors;
     this.redraw();
   }
 
@@ -452,8 +456,7 @@ export class ScopeDisplay {
     }
 
     if (this.xyMode) {
-      this._drawXY(ctx, padL, padT, gw, gh, divX, divY, axis, textCol);
-      return;
+      this._drawXY(w, dark, bg, grid, axis, textCol);
     }
 
     // Determine time window across all active time-domain traces (exclude FFT frequency-domain math traces)
@@ -713,7 +716,36 @@ export class ScopeDisplay {
     }
   }
 
-  _drawXY(ctx, padL, padT, gw, gh, divX, divY, axis, textCol) {
+  _drawXY(w, dark, bg, grid, axis, textCol) {
+    const ht = Math.max(240, Math.round(w * 0.42));
+    const dpr = window.devicePixelRatio || 1;
+    this.xyCanvas.width = Math.round(w * dpr);
+    this.xyCanvas.height = Math.round(ht * dpr);
+    this.xyCanvas.style.width = w + "px";
+    this.xyCanvas.style.height = ht + "px";
+    const ctx = this.xyCanvas.getContext("2d");
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, w, ht);
+
+    const padL = 44, padR = 16, padT = 16, padB = 26;
+    const gw = w - padL - padR, gh = ht - padT - padB;
+    const divX = Number(this.d.divisions_x || 10), divY = Number(this.d.divisions_y || 8);
+    ctx.strokeStyle = grid;
+    ctx.lineWidth = 1;
+    for (let i = 0; i <= divX; i++) {
+      const x = Math.round(padL + (gw * i) / divX) + 0.5;
+      ctx.beginPath(); ctx.moveTo(x, padT); ctx.lineTo(x, padT + gh); ctx.stroke();
+    }
+    for (let j = 0; j <= divY; j++) {
+      const y = Math.round(padT + (gh * j) / divY) + 0.5;
+      ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(padL + gw, y); ctx.stroke();
+    }
+    ctx.strokeStyle = axis;
+    const cx = Math.round(padL + gw / 2) + 0.5, cy = Math.round(padT + gh / 2) + 0.5;
+    ctx.beginPath(); ctx.moveTo(cx, padT); ctx.lineTo(cx, padT + gh); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(padL, cy); ctx.lineTo(padL + gw, cy); ctx.stroke();
+
     const rx = this.data.get(this.xyX), ry = this.data.get(this.xyY);
     const scX = Number(this.val(this.d.scale, this.xyX));
     const scY = Number(this.val(this.d.scale, this.xyY));
@@ -765,7 +797,6 @@ export class ScopeDisplay {
     const xLbl = "X (" + this.xyX + "): " + (isFinite(scX) && scX > 0 && !this.autoScale ? siText(scX, "V/div") : "auto");
     const yLbl = "Y (" + this.xyY + "): " + (isFinite(scY) && scY > 0 && !this.autoScale ? siText(scY, "V/div") : "auto");
     ctx.fillText(xLbl + " · " + yLbl, padL + gw / 2, padT + gh + 6);
-    this.tip.hidden = true;
   }
 
   _drawFFT(freqMath, w, dark, bg, grid, axis, textCol) {
