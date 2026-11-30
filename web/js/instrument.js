@@ -74,6 +74,7 @@ export class InstrumentView {
       this.state[ev.key] = e;
       const c = this.cells.get(ev.key);
       if (c) c.update(e);
+      this.applyOptionVisibility();
       for (const ch of this.charts.values()) if (ch.series.has(ev.key)) ch.redraw();
       if (this.vna) this.vna.onEvent(ev.key, e);
     } else if (ev.event === "restored") {
@@ -143,6 +144,8 @@ export class InstrumentView {
       const r = await this.client.request("dev.refresh", { instance: this.id });
       Object.assign(this.state, r.state);
       for (const [k, c] of this.cells) c.update(this.state[k] || {});
+      if (!quiet) await this.loadOptionDeps(true);
+      this.applyOptionVisibility();
       if (this.vna) { this.vna.build(); }
       if (!quiet) toast("Re-read every setting from the instrument", "ok");
     } catch (err) { toast(errText(err), "error"); }
@@ -201,6 +204,7 @@ export class InstrumentView {
     this.cells.clear();
     for (const c of this.charts.values()) c.destroy();
     this.charts.clear();
+    this.enumOptions = [];
     if (this.vna) { this.vna.destroy(); this.vna = null; }
     if (m.display && m.display.kind === "network_analyzer") this.vna = new AnalyzerDisplay(this);
     else if (m.display && m.display.kind === "oscilloscope") this.vna = new ScopeDisplay(this);
@@ -248,10 +252,66 @@ export class InstrumentView {
     this.renderLock();
     for (const key of this.app.chartKeys(this.id, this.chartable())) this.chartOn(key);
     this.applyLock();
+    this.applyOptionVisibility();
     // Settings nobody has read yet: read them back once, so the page doesn't show "?".
     const unknown = Object.entries(this.model.controls || {}).some(([n, d]) => (d.get || d.readback || d.infer) &&
       Object.entries(this.state).some(([k, e]) => (k === n || k.endsWith("." + n)) && e.value == null));
     if (unknown && this.summary.online !== false && !this.autoRefreshed) { this.autoRefreshed = true; this.refresh(true); }
+    if (this.summary.online !== false && !this.optLoaded) { this.optLoaded = true; this.loadOptionDeps(); }
+  }
+
+  _optionBlocked(cond, ch) {
+    const m = this.model;
+    for (const kind of ["unless", "only"]) {
+      const map = cond[kind];
+      if (!map) continue;
+      for (const [cname, vals] of Object.entries(map)) {
+        const def = (m.controls || {})[cname] || (m.readouts || {})[cname];
+        const k = ch && def && def.per_channel ? ch + "." + cname : cname;
+        const cur = (this.state[k] || {}).value;
+        if (cur == null) continue;
+        const listed = vals.some((v) => String(cur).toUpperCase() === String(v).toUpperCase() ||
+          (typeof cur === "number" && typeof v === "number" && Math.abs(cur - v) <= 1e-9));
+        if (listed === (kind === "unless")) return true;
+      }
+    }
+    return false;
+  }
+
+  applyOptionVisibility() {
+    for (const { optEl, cond, ch } of (this.enumOptions || [])) {
+      const blocked = this._optionBlocked(cond, ch);
+      optEl.hidden = blocked;
+      optEl.disabled = blocked;
+    }
+  }
+
+  async loadOptionDeps(force) {
+    const m = this.model, ro = m.readouts || {};
+    const depReadouts = new Set();
+    const depFields = new Set();
+    for (const { cond, ch } of (this.enumOptions || [])) {
+      for (const kind of ["unless", "only"]) {
+        for (const cname of Object.keys(cond[kind] || {})) {
+          const d = ro[cname];
+          if (!d) continue;
+          const k = ch && d.per_channel ? ch + "." + cname : cname;
+          if (!force && (this.state[k] || {}).value != null) continue;
+          depFields.add(k);
+          if (d.query) depReadouts.add(k);
+          else if (d.decode && d.decode.readout) depReadouts.add(ch && d.per_channel ? ch + "." + d.decode.readout : d.decode.readout);
+        }
+      }
+    }
+    if (!depReadouts.size) return;
+    for (const k of depReadouts) {
+      await this.client.request("dev.get", { instance: this.id, key: k }).then((e) => { this.state[k] = e; }).catch(() => {});
+    }
+    for (const k of depFields) {
+      if (!force && (this.state[k] || {}).value != null) continue;
+      await this.client.request("dev.get", { instance: this.id, key: k, fresh: false }).then((e) => { this.state[k] = e; }).catch(() => {});
+    }
+    this.applyOptionVisibility();
   }
 
   chartable() {
@@ -437,7 +497,9 @@ export class InstrumentView {
         h("option", { value: "", disabled: true }, "—"),
         (d.order || Object.keys(d.options || {})).map((k) => {   // d.order: the type's order (JSON puts "1", "10" first)
           const o = (d.options || {})[k];
-          return h("option", { value: k }, k + (o && o.label ? " — " + o.label : ""));
+          const optEl = h("option", { value: k }, k + (o && o.label ? " — " + o.label : ""));
+          if (o && (o.only || o.unless)) this.enumOptions.push({ optEl, cond: o, ch });
+          return optEl;
         }));
       edit.appendChild(sel);
       update = (e) => { sel.value = e.value == null ? "" : String(e.value); };

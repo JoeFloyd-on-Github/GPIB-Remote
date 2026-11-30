@@ -54,7 +54,7 @@ export class AnalyzerDisplay {
     this.data = new Map();          // channel -> {complex, values, t, start, stop}
     this.hover = new Map();         // channel -> {x, y} pointer position in its canvas
     this.panels = new Map();        // channel -> {el, canvas, tip, title, mk}
-    this.live = !!view.app.prefs.vnaLive;
+    this.live = false;              // opt-in per page load so background/unviewed analyzers don't starve the GPIB bus
     this.showTable = false;
     this.fit = !!(view.app.prefs.vnaAuto != null ? view.app.prefs.vnaAuto : view.app.prefs.vnaFit);
     this.autos = new Map();         // channel -> {kind, cur, smaller, seen}: auto scale state
@@ -82,11 +82,14 @@ export class AnalyzerDisplay {
     this.build();
     this.setFit(this.fit);
     this.setLive(this.live);
+    this.onVis = () => { if (!document.hidden && this.live && !this.looping) this.loop(); };
+    document.addEventListener("visibilitychange", this.onVis);
   }
 
   destroy() {
     this.dead = true;
     this.live = false;
+    document.removeEventListener("visibilitychange", this.onVis);
     this.ro.disconnect();
     this.mq.removeEventListener("change", this.onTheme);
   }
@@ -210,10 +213,11 @@ export class AnalyzerDisplay {
   async loop() {
     this.looping = true;
     try {
-      while (this.live && !this.dead) {
+      while (this.live && !this.dead && !document.hidden) {
         try {
-          await this.readOnce();
-          await new Promise((r) => setTimeout(r, 250));
+          if (this.view.summary.online !== false) await this.readOnce();
+          if (!this.live || this.dead || document.hidden) break;
+          await new Promise((r) => setTimeout(r, 500));
         } catch (err) {
           await new Promise((r) => setTimeout(r, 3000));
         }

@@ -898,8 +898,9 @@ def _check_decode(e, p, d, readouts):
 
 
 def _check_conds(e, p, d, raw, per):
-    """unless / only: {control: [values]} on a readout or its `add`."""
+    """unless / only: {control_or_readout: [values]} on a readout, `add`, or enum option."""
     ctrls = raw.get("controls") or {}
+    readouts = raw.get("readouts") or {}
     for cond in ("unless", "only"):
         if cond not in d:
             continue
@@ -908,12 +909,12 @@ def _check_conds(e, p, d, raw, per):
             e.append("%s.%s: a mapping {control: [values]}" % (p, cond))
             continue
         for cname, values in un.items():
-            c = ctrls.get(cname)
+            c = ctrls.get(cname) if isinstance(ctrls.get(cname), dict) else readouts.get(cname)
             if not isinstance(c, dict):
-                e.append("%s.%s: unknown control %r" % (p, cond, cname))
+                e.append("%s.%s: unknown control or readout %r" % (p, cond, cname))
                 continue
             if c.get("per_channel") and not per:
-                e.append("%s.%s.%s: a per-channel control needs a per-channel readout" % (p, cond, cname))
+                e.append("%s.%s.%s: a per-channel condition needs a per-channel item" % (p, cond, cname))
             if not isinstance(values, list) or not values:
                 e.append("%s.%s.%s: a non-empty list of values" % (p, cond, cname))
                 continue
@@ -1457,8 +1458,13 @@ def validate(raw):
                         for other in rr:
                             if other not in known:
                                 e.append("%s.rereads: unknown control or readout %r" % (p, other))
-                if kind == "enum" and not isinstance(d.get("options"), dict):
-                    e.append("%s.options: required mapping for enum" % p)
+                if kind == "enum":
+                    if not isinstance(d.get("options"), dict):
+                        e.append("%s.options: required mapping for enum" % p)
+                    else:
+                        for opt_name, opt in d["options"].items():
+                            if isinstance(opt, dict):
+                                _check_conds(e, "%s.options.%s" % (p, opt_name), opt, raw, per)
                 for b in ("min", "max"):
                     v = d.get(b)
                     if isinstance(v, str):

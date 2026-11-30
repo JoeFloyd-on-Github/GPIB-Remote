@@ -368,7 +368,8 @@ class Phase4Types(unittest.TestCase):
                      ("hp.3457a", "1.2.0"), ("hp.3457a", "1.3.0"), ("hp.3457a", "1.3.1"),
                      ("tektronix.tds684b", "1.0.0"), ("tektronix.tds684b", "1.0.1"), ("tektronix.tds684b", "1.1.0"),
                      ("tektronix.tds684b", "1.1.1"), ("tektronix.tds684b", "1.1.2"), ("tektronix.tds684b", "1.1.3"),
-                     ("tektronix.tds754c", "1.0.0"), ("hp.5334a", "1.0.0")):
+                     ("tektronix.tds684b", "1.1.4"), ("tektronix.tds754c", "1.0.0"), ("tektronix.tds754c", "1.0.1"),
+                     ("hp.5334a", "1.0.0")):
             self.assertEqual(validate(self.raw(t, v)), [], t)
 
     def bad(self, raw, msg):
@@ -591,6 +592,21 @@ class ScopeDisplayTest(unittest.TestCase):
                 self.assertEqual(rc2, 0)
                 self.assertEqual(out2[0], "time_s,volts")
                 self.assertEqual(len(out2), 501)
+                # Option-gated enum options: TDS 754C (opt_2f=False, opt_1m=True) blocks FFT_CH1, allows 50000
+                stack.bus.backend.instruments[28] = TypeSimInstrument(stack.registry.get_type("tektronix.tds754c"))
+                a.request("instances.create", instance={
+                    "id": "s754", "type": "tektronix.tds754c@1.0.1", "address": {"pad": 28}})
+                self.assertFalse(a.request("dev.get", instance="s754", key="opt_2f")["value"])
+                self.assertTrue(a.request("dev.get", instance="s754", key="opt_1m")["value"])
+                with self.assertRaises(Exception) as cm:
+                    a.request("dev.set", instance="s754", key="math1_define", value="FFT_CH1")
+                self.assertIn("opt_2f", str(cm.exception))
+                self.assertEqual(
+                    a.request("dev.set", instance="s754", key="math1_define", value="CH1_MINUS_CH2")["value"],
+                    "CH1_MINUS_CH2")
+                self.assertEqual(
+                    a.request("dev.set", instance="s754", key="record_length", value="50000")["value"],
+                    "50000")
             finally:
                 a.close()
                 stack.stop()

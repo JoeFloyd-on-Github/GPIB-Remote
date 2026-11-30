@@ -404,6 +404,7 @@ The option's name (the key) is what clients see and send. Each option may have:
 | `token` | the name | The text sent for `{value}`. |
 | `response` | the token | The answer that means this option (compared without case). |
 | `match` | none | A regular expression; an answer it finds means this option. Tried before `response`. |
+| `only` / `unless` | none | `{control_or_readout: [values]}`: hides the option in the web UI and refuses `dev.set` unless the condition holds (e.g. `only: {opt_2f: [true]}` for hardware options parsed from `*OPT?`). |
 
 A `get` answer is matched in this order, first hit wins:
 1. each option's `match`, then its `response` (or token, or name);

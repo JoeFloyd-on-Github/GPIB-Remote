@@ -35,8 +35,8 @@ All on GPIB board 0 of the Pi.
 | 17 | HP 3456A DVM | `dmm17` | `hp.3456a` 1.0.0 | no | Registers, triggered readings | [hp-3456a](docs/devices/hp-3456a/README.md) |
 | 30 | HP 3589A spectrum/network analyzer | `sa3589` | `hp.3589a` 1.0.2 | no | Check (all settings and readouts, binary traces) and the web display, read-only; settings not yet changed from here. This unit reports its LO unlocked (error -240 every ~2.5 s) | [hp-3589a](docs/devices/hp-3589a/README.md) |
 | 23 | HP 3457A DMM | `dmm3457` | `hp.3457a` 1.3.1 | no | DC volts and ohms (7.5 digits, NPLC 100); AC not yet | [hp-3457a](docs/devices/hp-3457a/README.md) |
-| 29 | Tektronix TDS 684B oscilloscope | `scope` | `tektronix.tds684b` 1.1.3 | no | `1.1.2` `check` passed on addr 29 (76 passed, 0 failed); `1.1.3` reads back `MATH1`–`MATH3` definitions via `MATH<x>?` | [tektronix-tds684b](docs/devices/tektronix-tds684b/README.md) |
-| 28 | Tektronix TDS 754C oscilloscope | `tds754c` | `tektronix.tds754c` 1.0.0 | no | Option `1M` extended record length; `check` on addr 28 | [tektronix-tds754c](docs/devices/tektronix-tds754c/README.md) |
+| 29 | Tektronix TDS 684B oscilloscope | `scope` | `tektronix.tds684b` 1.1.4 | no | `1.1.4` parses `*OPT?` (`opt_2f`, `opt_1m`) and filters enum options by installed hardware options | [tektronix-tds684b](docs/devices/tektronix-tds684b/README.md) |
+| 28 | Tektronix TDS 754C oscilloscope | `tds754c` | `tektronix.tds754c` 1.0.1 | no | Option `1M` (no `2F`); `1.0.1` parses `*OPT?` and hides `DIFF`/`INT`/`FFT` automatically | [tektronix-tds754c](docs/devices/tektronix-tds754c/README.md) |
 | 3 | HP 5334A universal counter | `cnt5334a` | `hp.5334a` 1.0.0 | no | `ID`, `TE`, `read`, and `check` on addr 3 (doesn't show in `FindLstn`) | [hp-5334a](docs/devices/hp-5334a/README.md) |
 
 The E3631A was at address 5 in the first sessions; the 6632A has that address now. Check with

@@ -9,8 +9,7 @@ const CH_COLORS_LIGHT = ["#b45309", "#0369a1", "#a21caf", "#15803d"];
 const CH_COLORS_DARK  = ["#facc15", "#38bdf8", "#e879f9", "#4ade80"];
 const MATH_COLORS_LIGHT = ["#dc2626", "#ea580c", "#7c3aed"];
 const MATH_COLORS_DARK  = ["#f87171", "#fb923c", "#a78bfa"];
-const SETTINGS_EVERY = 1000;        // ms between re-reads of scope settings while live
-const BG_SETTINGS_EVERY = 2000;     // ms between background setting refreshes while Live is off
+const SETTINGS_EVERY = 5000;        // ms between re-reads of scope settings while live
 
 export function siText(v, unit) {
   if (v == null || !isFinite(v)) return "?";
@@ -30,7 +29,7 @@ export class ScopeDisplay {
     this.math = Array.isArray(this.d.math) ? this.d.math : [];
     this.data = new Map();          // trace id (channel or math.name) -> {volts, times, t}
     this.hover = null;              // {x, y} pointer position in canvas CSS px
-    this.live = !!view.app.prefs.scopeLive;
+    this.live = false;              // opt-in per page load so background/unviewed scopes don't starve the GPIB bus
     this.autoScale = !!view.app.prefs.scopeAuto;
     this.xyMode = !!view.app.prefs.scopeXY;
     this.xyX = view.app.prefs.scopeXYX || this.channels[0] || "CH1";
@@ -127,20 +126,17 @@ export class ScopeDisplay {
     this.setCursors(this.cursors);
     this.setXY(this.xyMode);
     this.setLive(this.live);
-    if (!this.live && this.view.summary.online !== false) {
+    this.onVis = () => { if (!document.hidden && this.live && !this.running) this._loop(); };
+    document.addEventListener("visibilitychange", this.onVis);
+    if (!document.hidden && this.view.summary.online !== false) {
       this.readOnce(true).catch(() => {});
     }
-    this._bgTimer = setInterval(() => {
-      if (!this.dead && !this.live && !this.reading && this.view.summary.online !== false) {
-        this.refreshSettings().catch(() => {});
-      }
-    }, BG_SETTINGS_EVERY);
   }
 
   destroy() {
     this.dead = true;
     this.live = false;
-    clearInterval(this._bgTimer);
+    document.removeEventListener("visibilitychange", this.onVis);
     this.ro.disconnect();
     this.mq.removeEventListener("change", this.onTheme);
   }
@@ -303,7 +299,10 @@ export class ScopeDisplay {
       for (const n of [this.d.time_scale, this.d.time_position, this.d.record_length, this.d.trig_level, this.d.trig_source]) add(n, null);
       for (const m of this.math) add(m.enabled, null);
       for (const ch of this.channels) {
-        for (const n of [this.d.enabled, this.d.scale, this.d.position, this.d.offset, this.d.coupling]) add(n, ch);
+        add(this.d.enabled, ch);
+        if (this.enabled(ch)) {
+          for (const n of [this.d.scale, this.d.position, this.d.offset, this.d.coupling]) add(n, ch);
+        }
       }
       await Promise.all([...sk].map((k) => client.request("dev.get", { instance: this.view.id, key: k }).then((e) => {
         this.view.state[k] = e;
@@ -319,12 +318,12 @@ export class ScopeDisplay {
     if (this.running) return;
     this.running = true;
     while (this.live && !this.dead) {
-      if (this.view.summary.online !== false) {
+      if (!document.hidden && this.view.summary.online !== false) {
         const due = Date.now() - this.settingsAt >= SETTINGS_EVERY;
         await this.readOnce(due);
       }
-      if (!this.live || this.dead) break;
-      await new Promise((r) => setTimeout(r, 250));
+      if (!this.live || this.dead || document.hidden) break;
+      await new Promise((r) => setTimeout(r, 500));
     }
     this.running = false;
   }

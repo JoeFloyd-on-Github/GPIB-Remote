@@ -450,6 +450,12 @@ class InstanceRuntime:
             raise ValueRejected("%s is a readout and can't be set" % key)
         self.check_control(session)
         value = self.t.coerce(d, value, ch, self.limits.get(key))
+        if d.get("kind") == "enum":
+            opt = (d.get("options") or {}).get(value)
+            if isinstance(opt, dict) and (opt.get("only") or opt.get("unless")):
+                why = self._blocked(ch, opt)
+                if why:
+                    raise DeviceError("unavailable", "%s=%s isn't available while %s" % (key, value, why))
         audit.info("%s set %s %s = %r", session, self.id, key, value)
         entry = await self._apply(key, d, ch, value, str(session.who))
         self._mark_set(key)
