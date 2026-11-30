@@ -1,9 +1,7 @@
 # HP 3589A spectrum/network analyzer (10 Hz - 150 MHz)
 
-Type `hp.3589a` 1.0.0, written from the HP-IB Programmer's Reference. Every query it uses was
-sent to the bench unit (raw, read-only, 2026-11-29); the type itself hasn't run against it yet
-(the Pi's server predates the display features it needs). Bench unit at GPIB address 30,
-firmware A.00.02.
+Type `hp.3589a` 1.0.0, written from the HP-IB Programmer's Reference and checked read-only on the
+bench unit (2026-11-29). Bench unit at GPIB address 30 (instance `sa3589`), firmware A.00.02.
 
 ## Sources
 
@@ -116,9 +114,12 @@ Status bits (chapter 5):
   error, arriving while a set is checked, fails the set. The trace read -82 to -52 dBm with
   nothing connected.
 
+- **The type through the server** (commit `5ead92a`): Check passes 53, skips 2 (the polar
+  marker), and fails only on the LO-unlocked error above. Both traces read as 401 values. The web
+  display draws the spectrum with the analyzer's scale (reference -20 dBm at the top, 10 dB/div).
+
 ## Still to check on the bench
 
-- The type itself through the server (Check, the web display).
 - What the outer circle of the polar and Smith displays is: the reference level, 4 x the
   per-division value, or always 1 for Smith. This needs the format changed, so it isn't
   read-only.
