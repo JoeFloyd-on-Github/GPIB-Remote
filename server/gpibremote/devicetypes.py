@@ -575,7 +575,10 @@ class DeviceType:
         return v
 
     BLOCK_FORMATS = {"float32": (">", "f", 4), "float64": (">", "d", 8),
-                     "float32_swapped": ("<", "f", 4), "float64_swapped": ("<", "d", 8)}
+                     "float32_swapped": ("<", "f", 4), "float64_swapped": ("<", "d", 8),
+                     "int8": (">", "b", 1), "uint8": (">", "B", 1),
+                     "int16": (">", "h", 2), "uint16": (">", "H", 2),
+                     "int16_swapped": ("<", "h", 2), "uint16_swapped": ("<", "H", 2)}
 
     def parse_block(self, d, data):
         """The data bytes of a binary block (IEEE 488.2 definite length) -> list of numbers."""
@@ -1012,54 +1015,73 @@ def _check_accuracy(e, p, d, raw):
 
 
 def _check_display(e, raw):
-    """display: what a client draws as the instrument's screen (kind network_analyzer)."""
+    """display: what a client draws as the instrument's screen (network_analyzer or oscilloscope)."""
     disp = raw.get("display")
     if disp is None:
         return
-    if not isinstance(disp, dict) or disp.get("kind") != "network_analyzer":
-        e.append("display.kind: network_analyzer (the only kind so far)")
+    kind = disp.get("kind") if isinstance(disp, dict) else None
+    if kind not in ("network_analyzer", "oscilloscope"):
+        e.append("display.kind: network_analyzer or oscilloscope")
         return
     controls, readouts = raw.get("controls") or {}, raw.get("readouts") or {}
-    need = {"formatted": readouts, "start": controls, "stop": controls, "points": controls, "format": controls}
-    pts = disp.get("points")
-    if isinstance(pts, int) and not isinstance(pts, bool):     # a fixed number of points (the 3589A's 401)
-        need.pop("points")
-        if pts < 2:
-            e.append("display.points: a control, or a whole number of points of 2 or more")
-    if not disp.get("formatted_complex"):
-        need["complex"] = readouts      # else the formatted trace has the pairs (8714ES)
-    if "formatted_complex" in disp and not isinstance(disp["formatted_complex"], bool):
-        e.append("display.formatted_complex: true or false")
-    optional = {"enabled": controls, "scale": controls, "ref_level": controls, "ref_position": controls,
-                "measurement": controls, "marker": controls, "marker_freq": controls,
-                "marker_value": readouts, "marker_resistance": readouts, "marker_reactance": readouts,
-                "marker_magnitude": readouts, "marker_phase": readouts, "circle_scale": controls}
-    optional.setdefault("complex", readouts)
-    extra = {"kind", "formatted_complex", "smith", "ref_position_per_division", "points", "smith_scale",
-             "smith_data"}
-    if disp.get("smith_data", "gamma") not in ("gamma", "impedance"):
-        e.append("display.smith_data: gamma (reflection coefficient, the default) or impedance (normalized z)")
-    ss = disp.get("smith_scale")
-    if ss is not None and (isinstance(ss, bool) or not isinstance(ss, (int, float)) or ss <= 0):
-        e.append("display.smith_scale: a positive number (the Smith chart's outer circle, 1 for the unit chart)")
-    rpd = disp.get("ref_position_per_division")
-    if rpd is not None and (isinstance(rpd, bool) or not isinstance(rpd, (int, float)) or rpd <= 0):
-        e.append("display.ref_position_per_division: a positive number (10 for a position in percent)")
-    if "smith" in disp:
-        sm = disp["smith"]
-        if not isinstance(sm, dict) or not sm:
-            e.append("display.smith: {control: [values]}: a Smith chart in polar format while it holds")
-        else:
-            for c, vals in sm.items():
-                d = controls.get(c)
-                if not isinstance(d, dict):
-                    e.append("display.smith: %r is not one of the type's controls" % c)
-                elif not isinstance(vals, list) or not vals:
-                    e.append("display.smith.%s: a list of values" % c)
-                elif d.get("kind") == "enum":
-                    for v in vals:
-                        if str(v) not in {str(o) for o in (d.get("options") or {})}:
-                            e.append("display.smith.%s: %r is not an option" % (c, v))
+    if kind == "oscilloscope":
+        need = {"waveform": readouts, "scale": controls, "time_scale": controls}
+        optional = {"enabled": controls, "position": controls, "offset": controls, "coupling": controls,
+                    "time_position": controls, "record_length": controls,
+                    "trig_level": controls, "trig_source": controls,
+                    "ymult": readouts, "yoff": readouts, "yzero": readouts,
+                    "xincr": readouts, "xzero": readouts, "pt_off": readouts}
+        extra = {"kind", "divisions_x", "divisions_y", "time_position_per_division"}
+        for dk in ("divisions_x", "divisions_y"):
+            dv = disp.get(dk)
+            if dv is not None and (isinstance(dv, bool) or not isinstance(dv, int) or dv < 2):
+                e.append("display.%s: a whole number of 2 or more" % dk)
+        tpd = disp.get("time_position_per_division")
+        if tpd is not None and (isinstance(tpd, bool) or not isinstance(tpd, (int, float)) or tpd <= 0):
+            e.append("display.time_position_per_division: a positive number (10 for a position in percent)")
+        trace_keys = ("waveform",)
+    else:
+        need = {"formatted": readouts, "start": controls, "stop": controls, "points": controls, "format": controls}
+        pts = disp.get("points")
+        if isinstance(pts, int) and not isinstance(pts, bool):     # a fixed number of points (the 3589A's 401)
+            need.pop("points")
+            if pts < 2:
+                e.append("display.points: a control, or a whole number of points of 2 or more")
+        if not disp.get("formatted_complex"):
+            need["complex"] = readouts      # else the formatted trace has the pairs (8714ES)
+        if "formatted_complex" in disp and not isinstance(disp["formatted_complex"], bool):
+            e.append("display.formatted_complex: true or false")
+        optional = {"enabled": controls, "scale": controls, "ref_level": controls, "ref_position": controls,
+                    "measurement": controls, "marker": controls, "marker_freq": controls,
+                    "marker_value": readouts, "marker_resistance": readouts, "marker_reactance": readouts,
+                    "marker_magnitude": readouts, "marker_phase": readouts, "circle_scale": controls}
+        optional.setdefault("complex", readouts)
+        extra = {"kind", "formatted_complex", "smith", "ref_position_per_division", "points", "smith_scale",
+                 "smith_data"}
+        if disp.get("smith_data", "gamma") not in ("gamma", "impedance"):
+            e.append("display.smith_data: gamma (reflection coefficient, the default) or impedance (normalized z)")
+        ss = disp.get("smith_scale")
+        if ss is not None and (isinstance(ss, bool) or not isinstance(ss, (int, float)) or ss <= 0):
+            e.append("display.smith_scale: a positive number (the Smith chart's outer circle, 1 for the unit chart)")
+        rpd = disp.get("ref_position_per_division")
+        if rpd is not None and (isinstance(rpd, bool) or not isinstance(rpd, (int, float)) or rpd <= 0):
+            e.append("display.ref_position_per_division: a positive number (10 for a position in percent)")
+        if "smith" in disp:
+            sm = disp["smith"]
+            if not isinstance(sm, dict) or not sm:
+                e.append("display.smith: {control: [values]}: a Smith chart in polar format while it holds")
+            else:
+                for c, vals in sm.items():
+                    d = controls.get(c)
+                    if not isinstance(d, dict):
+                        e.append("display.smith: %r is not one of the type's controls" % c)
+                    elif not isinstance(vals, list) or not vals:
+                        e.append("display.smith.%s: a list of values" % c)
+                    elif d.get("kind") == "enum":
+                        for v in vals:
+                            if str(v) not in {str(o) for o in (d.get("options") or {})}:
+                                e.append("display.smith.%s: %r is not an option" % (c, v))
+        trace_keys = ("formatted", "complex")
     for k in set(disp) - set(need) - set(optional) - extra:
         e.append("display.%s: unknown key" % k)
     for k, sec in list(need.items()) + list(optional.items()):
@@ -1070,9 +1092,9 @@ def _check_display(e, raw):
         if disp[k] not in sec:
             e.append("display.%s: %r is not one of the type's %s" % (
                 k, disp[k], "readouts" if sec is readouts else "controls"))
-        elif k in ("formatted", "complex") and not (sec[disp[k]] or {}).get("per_channel") and raw.get("channels"):
+        elif k in trace_keys and not (sec[disp[k]] or {}).get("per_channel") and raw.get("channels"):
             e.append("display.%s: %r must be per_channel" % (k, disp[k]))
-    for k in ("formatted", "complex"):
+    for k in trace_keys:
         if disp.get(k) in readouts and (readouts[disp[k]] or {}).get("parse") != "list":
             e.append("display.%s: %r must have parse: list" % (k, disp[k]))
 

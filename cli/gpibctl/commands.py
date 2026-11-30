@@ -608,38 +608,74 @@ def cmd_state(ctx, a):
 
 
 def _trace_lines(ctx, iid, m, key, values):
-    """CSV lines for a list reading; with frequency for a network analyzer's traces."""
+    """CSV lines for a list reading; with frequency for analyzers or time/volts for scopes."""
     disp = m.get("display") or {}
     ch, name = key.split(".", 1) if "." in key else (None, key)
     sweep = None
+    time_axis = None
     pairs = name == disp.get("complex")
-    if disp.get("kind") == "network_analyzer" and name in (disp.get("formatted"), disp.get("complex")):
+    kind = disp.get("kind")
+    if kind in ("network_analyzer", "oscilloscope"):
         dev = ctx.dev(iid)
+
         def k(n):   # per channel, or global (a sweep shared by every trace)
             d = (m.get("controls") or {}).get(n) or (m.get("readouts") or {}).get(n) or {}
             return "%s.%s" % (ch, n) if ch and d.get("per_channel") else n
 
-        def setting(name):   # the server's cached value, or read it when it has none yet
-            if isinstance(disp[name], (int, float)):     # a fixed value (display.points: 401)
-                return disp[name]
-            v = dev.get_entry(k(disp[name]), fresh=False)["value"]
-            return dev.get_entry(k(disp[name]))["value"] if v is None else v
-        try:
-            start, stop = setting("start"), setting("stop")
-            sweep = (float(start), float(stop))
-        except (KeyError, TypeError, ValueError, ServerError):
-            sweep = None
-        try:   # in Smith and polar formats the formatted trace is real, imaginary pairs too
-            points = int(float(setting("points")))
-            pairs = pairs or (points > 0 and len(values) == 2 * points)
-        except (KeyError, TypeError, ValueError, ServerError):
-            pass
+        def setting(dname):   # the server's cached value, or read it when it has none yet
+            if isinstance(disp[dname], (int, float)):     # a fixed value (display.points: 401)
+                return disp[dname]
+            v = dev.get_entry(k(disp[dname]), fresh=False)["value"]
+            return dev.get_entry(k(disp[dname]))["value"] if v is None else v
+
+        if kind == "network_analyzer" and name in (disp.get("formatted"), disp.get("complex")):
+            try:
+                start, stop = setting("start"), setting("stop")
+                sweep = (float(start), float(stop))
+            except (KeyError, TypeError, ValueError, ServerError):
+                sweep = None
+            try:   # in Smith and polar formats the formatted trace is real, imaginary pairs too
+                points = int(float(setting("points")))
+                pairs = pairs or (points > 0 and len(values) == 2 * points)
+            except (KeyError, TypeError, ValueError, ServerError):
+                pass
+        elif kind == "oscilloscope" and name == disp.get("waveform"):
+            def opt(dname, default):
+                if dname not in disp:
+                    return default
+                try:
+                    v = setting(dname)
+                    return default if v is None else float(v)
+                except (KeyError, TypeError, ValueError, ServerError):
+                    return default
+            ymult = opt("ymult", None)
+            if ymult is not None:
+                yoff = opt("yoff", 0.0)
+                yzero = opt("yzero", 0.0)
+                values = [None if v is None else (v - yoff) * ymult + yzero for v in values]
+            xincr = opt("xincr", None)
+            if xincr is not None:
+                xzero = opt("xzero", 0.0)
+                pt_off = opt("pt_off", 0.0)
+                time_axis = lambda i, _n: (i - pt_off) * xincr + xzero
+            else:
+                ts = opt("time_scale", None)
+                if ts is not None:
+                    dx = float(disp.get("divisions_x", 10))
+                    tp = opt("time_position", 50.0) / float(disp.get("time_position_per_division", 10))
+                    time_axis = lambda i, n: ((i / max(1, n - 1)) * dx - tp) * ts
     rows = [values[i:i + 2] for i in range(0, len(values), 2)] if pairs else [[v] for v in values]
     n = len(rows)
-    head = (["frequency_hz"] if sweep else ["point"]) + (["real", "imag"] if pairs else ["value"])
-    out = [",".join(head)]
+    xhead = "frequency_hz" if sweep else "time_s" if time_axis else "point"
+    yhead = ["real", "imag"] if pairs else ["volts" if kind == "oscilloscope" and "ymult" in disp else "value"]
+    out = [",".join([xhead] + yhead)]
     for i, r in enumerate(rows):
-        x = ("%.0f" % (sweep[0] + (sweep[1] - sweep[0]) * i / (n - 1) if n > 1 else sweep[0])) if sweep else str(i)
+        if sweep:
+            x = "%.0f" % (sweep[0] + (sweep[1] - sweep[0]) * i / (n - 1) if n > 1 else sweep[0])
+        elif time_axis:
+            x = "%.10g" % time_axis(i, n)
+        else:
+            x = str(i)
         out.append(",".join([x] + ["" if v is None else "%.10g" % v for v in r]))   # None: no value (NaN)
     return out
 

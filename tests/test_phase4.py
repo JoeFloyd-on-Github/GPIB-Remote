@@ -365,7 +365,8 @@ class Phase4Types(unittest.TestCase):
     def test_new_types_valid(self):
         for t, v in (("hp.3455a", "1.0.0"), ("hp.3456a", "1.0.0"), ("hp.8714es", "1.1.0"),
                      ("hp.8714es", "1.2.0"), ("hp.8714es", "1.3.0"), ("hp.6632a", "1.4.0"),
-                     ("hp.3457a", "1.2.0"), ("hp.3457a", "1.3.0"), ("hp.3457a", "1.3.1")):
+                     ("hp.3457a", "1.2.0"), ("hp.3457a", "1.3.0"), ("hp.3457a", "1.3.1"),
+                     ("tektronix.tds684b", "1.0.0")):
             self.assertEqual(validate(self.raw(t, v)), [], t)
 
     def bad(self, raw, msg):
@@ -443,7 +444,7 @@ class Phase4Types(unittest.TestCase):
         r["display"]["formatted"] = "sweep_time"
         self.bad(r, "must have parse: list")
         r = copy.deepcopy(raw)
-        r["display"]["kind"] = "oscilloscope"
+        r["display"]["kind"] = "spectrum_analyzer"
         self.bad(r, "display.kind")
 
     def test_display_fixed_points_smith_and_global_sweep(self):
@@ -530,3 +531,54 @@ class JsonNonFinite(unittest.TestCase):
         self.assertEqual(json.loads(text)["result"]["value"], [1.5, None, None, None])
         self.assertEqual(json.loads(dumps({"v": float("nan")})), {"v": None})
         self.assertEqual(to_json({"a": [1, 2.5]}), '{"a":[1,2.5]}')
+
+
+class ScopeDisplayTest(unittest.TestCase):
+    """Oscilloscope display validation, integer binary blocks, and simulated TDS 684B."""
+
+    def test_scope_validation_and_int_blocks(self):
+        import struct
+        from gpibremote.devicetypes import DeviceType
+        text = _read(os.path.join(BUILTIN, "tektronix.tds684b", "1.0.0.yaml"))
+        helpers = _read(os.path.join(BUILTIN, "tektronix.tds684b", "1.0.0.helpers.py"))
+        dt = DeviceType(text, builtin=True, helpers=helpers)
+        raw_bytes = struct.pack(">4b", -128, -1, 0, 127)
+        self.assertEqual(dt.parse_block({"block": "int8"}, raw_bytes), [-128.0, -1.0, 0.0, 127.0])
+        bad = copy.deepcopy(dt.raw)
+        del bad["display"]["time_scale"]
+        self.assertTrue(any("display.time_scale" in e for e in validate(bad)))
+
+    def test_tds684b_sim_and_cli_csv(self):
+        import contextlib, io
+        from gpibctl import commands as cli_cmds
+        tmp = tempfile.mkdtemp(prefix="gpibremote-scope-")
+        try:
+            stack = Stack(os.path.join(tmp, "data"))
+            stack.bus.backend.instruments[29] = TypeSimInstrument(stack.registry.get_type("tektronix.tds684b"))
+            a = stack.client("alice")
+            try:
+                a.request("instances.create", instance={
+                    "id": "scope", "type": "tektronix.tds684b@1.0.0", "address": {"pad": 29}})
+                wf1 = a.request("dev.get", instance="scope", key="CH1.waveform")["value"]
+                wf2 = a.request("dev.get", instance="scope", key="CH2.waveform")["value"]
+                self.assertEqual(len(wf1), 500)
+                self.assertEqual(len(wf2), 500)
+                self.assertNotEqual(wf1[:20], wf2[:20])
+                self.assertAlmostEqual(a.request("dev.get", instance="scope", key="CH1.ymult")["value"], 0.004)
+                self.assertAlmostEqual(a.request("dev.get", instance="scope", key="CH1.xincr")["value"], 1e-5)
+                buf = io.StringIO()
+                ctx = cli_cmds.Context(lambda: Bench("127.0.0.1", stack.port), out=buf)
+                try:
+                    args = cli_cmds.build_parser().parse_args(["get", "scope", "CH1.waveform", "--full"])
+                    rc = cli_cmds.run(ctx, args)
+                finally:
+                    ctx.close()
+                out = buf.getvalue().splitlines()
+                self.assertEqual(rc, 0)
+                self.assertEqual(out[0], "time_s,volts")
+                self.assertEqual(len(out), 501)
+            finally:
+                a.close()
+                stack.stop()
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)

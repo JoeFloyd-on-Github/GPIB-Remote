@@ -163,26 +163,36 @@ class TypeSimInstrument:
                 return ""
         if "sweep" in spec:    # a trace: one value (or a real, imaginary pair) per point
             pts = spec["sweep"]     # the control giving the points, or a fixed number of points
-            n = max(2, int(pts if isinstance(pts, int) else self.state.get((pts, ch), 0) or 201))
+            n = max(2, int(pts if isinstance(pts, int) else
+                           self.state.get((pts, ch), self.state.get((pts, None), 0)) or 201))
             fmt = spec.get("complex_when")      # {control: [values]}: pairs while it has one of them
             cplx = spec.get("complex") or bool(fmt) and any(
                 str(self.state.get((c, ch), self.state.get((c, None)))).upper() in {str(v).upper() for v in vals}
                 for c, vals in fmt.items())
+            block = (self.t.readouts.get(name) or {}).get("block")
+            is_int = block and self.t.BLOCK_FORMATS[block][1] in ("b", "B", "h", "H")
+            ch_idx = list(self.t.channels).index(ch) if ch in (self.t.channels or {}) else 0
             out = []
             for i in range(n):
                 x = i / (n - 1)
                 if cplx:
                     r, th = 0.85 - 0.6 * x, -6 * math.pi * x
                     out += [r * math.cos(th), r * math.sin(th)]
+                elif is_int:
+                    code = self.t.BLOCK_FORMATS[block][1]
+                    amp = 75 if code in ("b", "B") else 15000
+                    mid = 128 if code == "B" else (32768 if code == "H" else 0)
+                    v = int(round(mid + amp * math.sin(2 * math.pi * (2 + 0.5 * ch_idx) * x + ch_idx * 0.7)
+                                  + random.uniform(-1, 1)))
+                    out.append(v)
                 else:
                     out.append(-45 + 42 * math.exp(-((x - 0.45) / 0.09) ** 2) + random.uniform(-0.3, 0.3))
-            block = (self.t.readouts.get(name) or {}).get("block")
             if block and binary:   # binary definite-length block
                 order, code, _ = self.t.BLOCK_FORMATS[block]
                 data = struct.pack("%s%d%s" % (order, len(out), code), *out)
                 return ("#%d%d" % (len(str(len(data))), len(data))).encode("ascii").decode("latin-1") \
                     + data.decode("latin-1")
-            return ",".join("%+.11E" % v for v in out)
+            return ",".join("%d" % v if is_int else "%+.11E" % v for v in out)
         if "follows" in spec:
             on = self.state.get((spec["when"], None), True) if spec.get("when") else True
             value = self.state.get((spec["follows"], ch), 0.0) if on else 0.0

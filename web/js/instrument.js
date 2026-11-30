@@ -4,6 +4,7 @@
 import { h, clear, valueText, age, bounds, rangeText, lockText, toast, errText, layoutOf, itemOf, decimals } from "./util.js";
 import { TimeChart } from "./chart.js";
 import { AnalyzerDisplay } from "./vna.js";
+import { ScopeDisplay } from "./scope.js";
 import { reportView, docRef } from "./docs.js";
 
 const WINDOWS = [[60, "1 min"], [300, "5 min"], [900, "15 min"], [3600, "1 h"], [14400, "4 h"]];
@@ -202,6 +203,7 @@ export class InstrumentView {
     this.charts.clear();
     if (this.vna) { this.vna.destroy(); this.vna = null; }
     if (m.display && m.display.kind === "network_analyzer") this.vna = new AnalyzerDisplay(this);
+    else if (m.display && m.display.kind === "oscilloscope") this.vna = new ScopeDisplay(this);
     this.statusEl = h("span", { class: "pill" });
     this.lockEl = h("div", { class: "lockbar" });
     const a = s.address;

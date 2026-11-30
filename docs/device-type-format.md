@@ -499,7 +499,9 @@ control.
 
 The server reads until the whole block and its terminator have arrived. A read can end early
 wherever the data holds the EOS byte, and the server carries on reading. Setting the data format
-and setting it back in the same message keeps every other query in ASCII.
+and setting it back in the same message keeps every other query in ASCII. Supported `block`
+formats: `float32`, `float64`, `float32_swapped`, `float64_swapped`, `int8`, `uint8`, `int16`,
+`uint16`, `int16_swapped`, `uint16_swapped`.
 
 ### `add`: an extra digit from a second query
 
@@ -776,8 +778,10 @@ and not checked.
 
 ### `display`
 
-A graphical display for the web client. The only kind so far is a network analyzer (the HP
-8714ES, HP 3589A):
+A graphical display for the web client: `network_analyzer` (HP 8714ES, HP 3589A) or
+`oscilloscope` (Tektronix TDS 684B).
+
+For `kind: network_analyzer`:
 
 ```yaml
 display:
@@ -841,6 +845,38 @@ display:
 | `display.ref_position_per_division: a positive number ...` | |
 | `display.smith_scale: a positive number ...` | |
 | `display.smith_data: gamma ... or impedance ...` | |
+
+For `kind: oscilloscope`:
+
+```yaml
+display:
+  kind: oscilloscope
+  waveform: waveform            # required: readout (parse: list, per_channel)
+  scale: scale                  # required: vertical V/div control (per_channel)
+  time_scale: time_scale        # required: horizontal s/div control
+  enabled: enabled              # optional: per_channel bool
+  position: position            # optional: vertical position (divisions, per_channel)
+  offset: offset                # optional: vertical offset (V, per_channel)
+  coupling: coupling            # optional: DC/AC/GND (per_channel)
+  time_position: time_position  # optional: trigger position (%)
+  record_length: record_length  # optional: points per record
+  trig_level: trig_level        # optional: trigger level (V)
+  trig_source: trig_source      # optional: trigger source
+  ymult: ymult                  # optional: preamble scaling (raw counts -> Volts, s)
+  yoff: yoff
+  yzero: yzero
+  xincr: xincr
+  xzero: xzero
+  pt_off: pt_off
+  divisions_x: 10               # optional: horizontal divisions (default 10)
+  divisions_y: 8                # optional: vertical divisions (default 8)
+  time_position_per_division: 10  # optional: time_position units per division (10: percent)
+```
+
+All enabled channels are drawn time-aligned on the same graticule, each with its own vertical
+scale, position, and offset. When `ymult` (and optionally `yoff`, `yzero`, `xincr`, `xzero`,
+`pt_off`) are given, raw integer samples are scaled to Volts and seconds before plotting and CSV
+export.
 
 ## 16. Roles (for test scripts)
 
