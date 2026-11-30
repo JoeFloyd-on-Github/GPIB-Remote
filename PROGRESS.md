@@ -35,7 +35,7 @@ All on GPIB board 0 of the Pi.
 | 17 | HP 3456A DVM | `dmm17` | `hp.3456a` 1.0.0 | no | Registers, triggered readings | [hp-3456a](docs/devices/hp-3456a/README.md) |
 | 30 | HP 3589A spectrum/network analyzer | `sa3589` | `hp.3589a` 1.0.2 | no | Check (all settings and readouts, binary traces) and the web display, read-only; settings not yet changed from here. This unit reports its LO unlocked (error -240 every ~2.5 s) | [hp-3589a](docs/devices/hp-3589a/README.md) |
 | 23 | HP 3457A DMM | `dmm3457` | `hp.3457a` 1.3.1 | no | DC volts and ohms (7.5 digits, NPLC 100); AC not yet | [hp-3457a](docs/devices/hp-3457a/README.md) |
-| 29 | Tektronix TDS 684B oscilloscope | `scope` | `tektronix.tds684b` 1.1.1 | no | `1.0.1` `check` passed on addr 29 (67 passed, 0 failed, 8 skipped for disabled CH4); `1.1.1` adds `MATH1`–`MATH3` dropdowns | [tektronix-tds684b](docs/devices/tektronix-tds684b/README.md) |
+| 29 | Tektronix TDS 684B oscilloscope | `scope` | `tektronix.tds684b` 1.1.2 | no | `1.0.1` `check` passed on addr 29 (67 passed, 0 failed, 8 skipped for disabled CH4); `1.1.2` adds `MATH1`–`MATH3` dropdowns & `V/div`/`s/div` units | [tektronix-tds684b](docs/devices/tektronix-tds684b/README.md) |
 
 The E3631A was at address 5 in the first sessions; the 6632A has that address now. Check with
 `gpibctl listeners` before assuming an address.

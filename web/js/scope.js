@@ -9,7 +9,8 @@ const CH_COLORS_LIGHT = ["#b45309", "#0369a1", "#a21caf", "#15803d"];
 const CH_COLORS_DARK  = ["#facc15", "#38bdf8", "#e879f9", "#4ade80"];
 const MATH_COLORS_LIGHT = ["#dc2626", "#ea580c", "#7c3aed"];
 const MATH_COLORS_DARK  = ["#f87171", "#fb923c", "#a78bfa"];
-const SETTINGS_EVERY = 5000;        // ms between re-reads of scope settings while live
+const SETTINGS_EVERY = 1000;        // ms between re-reads of scope settings while live
+const BG_SETTINGS_EVERY = 2000;     // ms between background setting refreshes while Live is off
 
 export function siText(v, unit) {
   if (v == null || !isFinite(v)) return "?";
@@ -31,6 +32,9 @@ export class ScopeDisplay {
     this.hover = null;              // {x, y} pointer position in canvas CSS px
     this.live = !!view.app.prefs.scopeLive;
     this.autoScale = !!view.app.prefs.scopeAuto;
+    this.xyMode = !!view.app.prefs.scopeXY;
+    this.xyX = view.app.prefs.scopeXYX || this.channels[0] || "CH1";
+    this.xyY = view.app.prefs.scopeXYY || this.channels[1] || this.channels[0] || "CH2";
     this.showTable = false;
     this.settingsAt = 0;
     this.status = h("span", { class: "muted small" });
@@ -39,6 +43,14 @@ export class ScopeDisplay {
       title: "Read enabled channels' waveforms continuously while this page is open" }, "Live");
     this.autoBtn = h("button", { class: "small", onclick: () => this.setAuto(!this.autoScale),
       title: "Fit all waveforms to the screen instead of using the scope's V/div and s/div graticule" }, "Auto scale");
+    this.xyBtn = h("button", { class: "small", onclick: () => this.setXY(!this.xyMode),
+      title: "Plot X-Y (one channel in V/div vs another in V/div)" }, "X-Y");
+    this.xyXSel = h("select", { class: "small", hidden: !this.xyMode, onchange: () => {
+      this.xyX = this.xyXSel.value; this.view.app.prefs.scopeXYX = this.xyX; this.redraw();
+    } }, this.channels.map((c) => h("option", { value: c, selected: c === this.xyX }, "X: " + c)));
+    this.xyYSel = h("select", { class: "small", hidden: !this.xyMode, onchange: () => {
+      this.xyY = this.xyYSel.value; this.view.app.prefs.scopeXYY = this.xyY; this.redraw();
+    } }, this.channels.map((c) => h("option", { value: c, selected: c === this.xyY }, "Y: " + c)));
     this.tableBtn = h("button", { class: "small", onclick: () => this.toggleTable() }, "Table");
     this.canvas = h("canvas", { class: "scope-canvas" });
     this.tip = h("div", { class: "vna-tip", hidden: true });
@@ -46,7 +58,7 @@ export class ScopeDisplay {
     this.tableBox = h("div", { class: "chart-table vna-table", hidden: true });
     this.el = h("div", { class: "card vna" },
       h("div", { class: "card-head" }, h("h2", null, "Oscilloscope"), this.status, h("span", { class: "spacer" }),
-        this.liveBtn, this.autoBtn,
+        this.liveBtn, this.autoBtn, this.channels.length >= 2 ? this.xyBtn : "", this.xyXSel, this.xyYSel,
         h("button", { class: "small", onclick: () => this.readOnce(true), title: "Read enabled waveforms and settings once" }, "Read waveforms"),
         this.tableBtn,
         h("button", { class: "small", onclick: () => this.csv(), title: "Download time-aligned waveforms as CSV" }, "CSV")),
@@ -77,12 +89,19 @@ export class ScopeDisplay {
     this.mq.addEventListener("change", this.onTheme);
     this.build();
     this.setAuto(this.autoScale);
+    this.setXY(this.xyMode);
     this.setLive(this.live);
+    this._bgTimer = setInterval(() => {
+      if (!this.dead && !this.live && !this.reading && this.view.summary.online !== false) {
+        this.refreshSettings().catch(() => {});
+      }
+    }, BG_SETTINGS_EVERY);
   }
 
   destroy() {
     this.dead = true;
     this.live = false;
+    clearInterval(this._bgTimer);
     this.ro.disconnect();
     this.mq.removeEventListener("change", this.onTheme);
   }
@@ -197,6 +216,42 @@ export class ScopeDisplay {
     this.redraw();
   }
 
+  setXY(on) {
+    this.xyMode = !!on && this.channels.length >= 2;
+    this.view.app.prefs.scopeXY = this.xyMode;
+    this.xyBtn.classList.toggle("on", this.xyMode);
+    this.xyXSel.hidden = !this.xyMode;
+    this.xyYSel.hidden = !this.xyMode;
+    this.redraw();
+  }
+
+  async refreshSettings() {
+    if (this._refreshing) return;
+    this._refreshing = true;
+    try {
+      const client = this.view.client;
+      const sk = new Set();
+      const add = (n, ch) => {
+        if (!n || typeof n === "number") return;
+        const m = this.view.model, d = (m.controls || {})[n] || (m.readouts || {})[n];
+        if (!d || (!d.get && !d.query)) return;
+        sk.add(this.key(n, ch));
+      };
+      for (const n of [this.d.time_scale, this.d.time_position, this.d.record_length, this.d.trig_level, this.d.trig_source]) add(n, null);
+      for (const m of this.math) add(m.enabled, null);
+      for (const ch of this.channels) {
+        for (const n of [this.d.enabled, this.d.scale, this.d.position, this.d.offset, this.d.coupling]) add(n, ch);
+      }
+      await Promise.all([...sk].map((k) => client.request("dev.get", { instance: this.view.id, key: k }).then((e) => {
+        this.view.state[k] = e;
+        this.onEvent(k, e);
+      }).catch(() => {})));
+      this.settingsAt = Date.now();
+    } finally {
+      this._refreshing = false;
+    }
+  }
+
   async _loop() {
     if (this.running) return;
     this.running = true;
@@ -223,36 +278,23 @@ export class ScopeDisplay {
     };
     try {
       if (withSettings || !this.settingsAt) {
-        const sk = new Set();
-        const add = (n, ch) => {
-          if (!n || typeof n === "number") return;
-          const m = this.view.model, d = (m.controls || {})[n] || (m.readouts || {})[n];
-          if (!d || (!d.get && !d.query)) return;
-          sk.add(this.key(n, ch));
-        };
-        for (const n of [this.d.time_scale, this.d.time_position, this.d.record_length, this.d.trig_level, this.d.trig_source]) add(n, null);
-        for (const m of this.math) add(m.enabled, null);
-        for (const ch of this.channels) {
-          for (const n of [this.d.enabled, this.d.scale, this.d.position, this.d.offset, this.d.coupling]) add(n, ch);
-        }
-        await Promise.all([...sk].map((k) => get(k).catch(() => {})));
-        this.settingsAt = Date.now();
+        await this.refreshSettings();
       }
       const active = this.channels.filter((ch) => this.enabled(ch));
       const activeMath = this.math.filter((m) => this.mathEnabled(m));
       const preambleKeys = [this.d.ymult, this.d.yoff, this.d.yzero, this.d.xincr, this.d.xzero, this.d.pt_off].filter(Boolean);
       const readKeys = new Set();
+      const addPreamble = (pn, ch) => {
+        const d = (this.view.model.readouts || {})[pn];
+        if (!d) return;
+        if (d.query) readKeys.add(this.key(pn, ch));
+        else if (d.decode && d.decode.readout) readKeys.add(this.key(d.decode.readout, ch));
+      };
       for (const ch of active) {
-        for (const pn of preambleKeys) {
-          const m = this.view.model, d = (m.readouts || {})[pn];
-          if (d && d.query) readKeys.add(this.key(pn, ch));
-        }
+        for (const pn of preambleKeys) addPreamble(pn, ch);
       }
       for (const m of activeMath) {
-        for (const pn of [m.ymult, m.yoff, m.yzero, m.xincr, m.xzero, m.pt_off].filter(Boolean)) {
-          const d = (this.view.model.readouts || {})[pn];
-          if (d && d.query) readKeys.add(pn);
-        }
+        for (const pn of [m.ymult, m.yoff, m.yzero, m.xincr, m.xzero, m.pt_off].filter(Boolean)) addPreamble(pn, null);
       }
       for (const k of readKeys) {
         await get(k).catch(() => {});
@@ -343,11 +385,24 @@ export class ScopeDisplay {
       const y = Math.round(padT + (gh * j) / divY) + 0.5;
       ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(padL + gw, y); ctx.stroke();
     }
-    // Center crosshairs
+    // Center crosshairs with 5 sub-division ticks per division
     ctx.strokeStyle = axis;
     const cx = Math.round(padL + gw / 2) + 0.5, cy = Math.round(padT + gh / 2) + 0.5;
     ctx.beginPath(); ctx.moveTo(cx, padT); ctx.lineTo(cx, padT + gh); ctx.stroke();
     ctx.beginPath(); ctx.moveTo(padL, cy); ctx.lineTo(padL + gw, cy); ctx.stroke();
+    for (let i = 0; i <= divX * 5; i++) {
+      const tx = Math.round(padL + (gw * i) / (divX * 5)) + 0.5;
+      ctx.beginPath(); ctx.moveTo(tx, cy - 3); ctx.lineTo(tx, cy + 3); ctx.stroke();
+    }
+    for (let j = 0; j <= divY * 5; j++) {
+      const ty = Math.round(padT + (gh * j) / (divY * 5)) + 0.5;
+      ctx.beginPath(); ctx.moveTo(cx - 3, ty); ctx.lineTo(cx + 3, ty); ctx.stroke();
+    }
+
+    if (this.xyMode) {
+      this._drawXY(ctx, padL, padT, gw, gh, divX, divY, axis, textCol);
+      return;
+    }
 
     // Determine time window across all active traces
     const active = this.channels.map((ch, idx) => ({ ch, idx, rec: this.data.get(ch) }))
@@ -452,14 +507,18 @@ export class ScopeDisplay {
       ctx.fillText("▾", tx, padT - 4);
     }
 
-    // Bottom time axis labels
+    // Bottom time axis labels + scope time/div & trigger readout
     ctx.fillStyle = textCol;
     ctx.font = "11px system-ui, sans-serif";
     ctx.textBaseline = "top";
     ctx.textAlign = "left";
     ctx.fillText(siText(tMin, "s"), padL, padT + gh + 6);
     ctx.textAlign = "center";
-    ctx.fillText(siText((tMin + tMax) / 2, "s"), padL + gw / 2, padT + gh + 6);
+    const hLbl = isFinite(ts) && ts > 0 ? "M: " + siText(ts, "s/div") : siText((tMin + tMax) / 2, "s");
+    const tSrc = this.d.trig_source ? this.val(this.d.trig_source, null) : null;
+    const tLvl = this.d.trig_level ? Number(this.val(this.d.trig_level, null)) : NaN;
+    const trigLbl = tSrc ? " · T: " + tSrc + (isFinite(tLvl) ? " " + siText(tLvl, "V") : "") : "";
+    ctx.fillText(hLbl + trigLbl, padL + gw / 2, padT + gh + 6);
     ctx.textAlign = "right";
     ctx.fillText(siText(tMax, "s"), padL + gw, padT + gh + 6);
 
@@ -487,6 +546,61 @@ export class ScopeDisplay {
     } else {
       this.tip.hidden = true;
     }
+  }
+
+  _drawXY(ctx, padL, padT, gw, gh, divX, divY, axis, textCol) {
+    const rx = this.data.get(this.xyX), ry = this.data.get(this.xyY);
+    const scX = Number(this.val(this.d.scale, this.xyX));
+    const scY = Number(this.val(this.d.scale, this.xyY));
+    const posX = Number(this.val(this.d.position, this.xyX) ?? 0);
+    const posY = Number(this.val(this.d.position, this.xyY) ?? 0);
+    const offX = Number(this.val(this.d.offset, this.xyX) ?? 0);
+    const offY = Number(this.val(this.d.offset, this.xyY) ?? 0);
+
+    let xMin = -divX / 2, xMax = divX / 2, yMin = -divY / 2, yMax = divY / 2;
+    if (this.autoScale && rx && ry) {
+      const xs = rx.volts.filter((v) => v != null && isFinite(v));
+      const ys = ry.volts.filter((v) => v != null && isFinite(v));
+      if (xs.length && ys.length) {
+        const xl = Math.min(...xs), xh = Math.max(...xs), xsP = Math.max(xh - xl, 1e-6);
+        const yl = Math.min(...ys), yh = Math.max(...ys), ysP = Math.max(yh - yl, 1e-6);
+        xMin = xl - 0.1 * xsP; xMax = xh + 0.1 * xsP;
+        yMin = yl - 0.1 * ysP; yMax = yh + 0.1 * ysP;
+      }
+    }
+    const xOf = (v) => (this.autoScale || !isFinite(scX) || scX <= 0)
+      ? padL + ((v - xMin) / (xMax - xMin)) * gw
+      : padL + gw * (0.5 + ((v - offX) / scX + posX) / divX);
+    const yOf = (v) => (this.autoScale || !isFinite(scY) || scY <= 0)
+      ? padT + gh - ((v - yMin) / (yMax - yMin)) * gh
+      : padT + gh * (0.5 - ((v - offY) / scY + posY) / divY);
+
+    if (rx && ry) {
+      const n = Math.min(rx.volts.length, ry.volts.length);
+      ctx.save();
+      ctx.beginPath(); ctx.rect(padL, padT, gw, gh); ctx.clip();
+      ctx.strokeStyle = this.color(this.channels.indexOf(this.xyY));
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      let pen = false;
+      for (let i = 0; i < n; i++) {
+        const vx = rx.volts[i], vy = ry.volts[i];
+        if (vx == null || vy == null || !isFinite(vx) || !isFinite(vy)) { pen = false; continue; }
+        const px = xOf(vx), py = yOf(vy);
+        if (!pen) { ctx.moveTo(px, py); pen = true; } else ctx.lineTo(px, py);
+      }
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    ctx.fillStyle = textCol;
+    ctx.font = "11px system-ui, sans-serif";
+    ctx.textBaseline = "top";
+    ctx.textAlign = "center";
+    const xLbl = "X (" + this.xyX + "): " + (isFinite(scX) && scX > 0 && !this.autoScale ? siText(scX, "V/div") : "auto");
+    const yLbl = "Y (" + this.xyY + "): " + (isFinite(scY) && scY > 0 && !this.autoScale ? siText(scY, "V/div") : "auto");
+    ctx.fillText(xLbl + " · " + yLbl, padL + gw / 2, padT + gh + 6);
+    this.tip.hidden = true;
   }
 
   // -- table & CSV ------------------------------------------------------------------------------
