@@ -2,8 +2,8 @@
 
 1 GHz, 4-channel, 5 GS/s digitizing oscilloscope. GPIB address **29** on the bench.
 
-- **Type:** `tektronix.tds684b` `1.1.2` ([1.1.2.yaml](../../../devices/types/tektronix.tds684b/1.1.2.yaml),
-  [1.1.2.helpers.py](../../../devices/types/tektronix.tds684b/1.1.2.helpers.py))
+- **Type:** `tektronix.tds684b` `1.1.3` ([1.1.3.yaml](../../../devices/types/tektronix.tds684b/1.1.3.yaml),
+  [1.1.3.helpers.py](../../../devices/types/tektronix.tds684b/1.1.3.helpers.py))
 - **Identity (`*IDN?`):** `TEKTRONIX,TDS 684B,0,CF:91.1CT FV:v4.2e`
 
 ## Sources
