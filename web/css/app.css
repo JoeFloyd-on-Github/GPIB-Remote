@@ -299,6 +299,15 @@ textarea.code-edit { width: 100%; box-sizing: border-box; font-size: 12.5px; min
 .scope-legend { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
 .scope-pill { display: inline-flex; align-items: center; gap: 6px; padding: 2px 8px; border: 1px solid var(--border);
   border-radius: 999px; font-size: 12px; background: var(--surface-2); }
+.scope-pill.clickable { cursor: pointer; }
+.scope-pill.sel { border-color: var(--accent, #2563eb); box-shadow: 0 0 0 1px var(--accent, #2563eb); }
 .scope-pill.off { opacity: 0.55; }
 .scope-swatch { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
+.scope-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 8px; }
+.scope-ctrl-group { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 4px 8px;
+  border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface-2); }
+.scope-ctrl { display: inline-flex; align-items: center; gap: 3px; }
+.scope-ctrl-lbl { font-size: 11px; color: var(--muted); margin-right: 2px; }
+.scope-num { width: 76px; padding: 2px 5px; font-size: 12px; text-align: right; font-variant-numeric: tabular-nums; }
+.scope-step { padding: 2px 6px; min-width: 22px; }
 .scope-canvas { display: block; width: 100%; border-radius: var(--radius); }

@@ -21,6 +21,38 @@ export function siText(v, unit) {
   return numText(Number((v / d).toPrecision(4))) + " " + p + (unit || "");
 }
 
+function parseSiNum(text) {
+  const s = String(text || "").trim().replace(/\/div$/i, "").replace(/(?:div|V|s|Hz)$/i, "").trim();
+  const m = s.match(/^([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)\s*([pnuµmkMG]?)$/);
+  if (!m) return NaN;
+  const mult = { "": 1, p: 1e-12, n: 1e-9, u: 1e-6, "µ": 1e-6, m: 1e-3, k: 1e3, M: 1e6, G: 1e9 }[m[2]] || 1;
+  return Number(m[1]) * mult;
+}
+
+function step125(val, dir, lo, hi) {
+  const cur = isFinite(val) && val > 0 ? val : 1;
+  const exp = Math.floor(Math.log10(cur));
+  const base = Math.pow(10, exp);
+  const norm = cur / base;
+  const seq = [1, 2, 5];
+  let idx = 0;
+  for (let i = 0; i < seq.length; i++) {
+    if (Math.abs(norm - seq[i]) < Math.abs(norm - seq[idx])) idx = i;
+  }
+  let next;
+  if (dir > 0) {
+    if (norm < seq[idx] * 0.98) next = seq[idx] * base;
+    else next = idx < 2 ? seq[idx + 1] * base : 10 * base;
+  } else {
+    if (norm > seq[idx] * 1.02) next = seq[idx] * base;
+    else next = idx > 0 ? seq[idx - 1] * base : 0.5 * base;
+  }
+  next = Number(next.toPrecision(3));
+  if (lo != null && next < lo) next = lo;
+  if (hi != null && next > hi) next = hi;
+  return next;
+}
+
 export class ScopeDisplay {
   constructor(view) {
     this.view = view;
@@ -30,18 +62,21 @@ export class ScopeDisplay {
     this.data = new Map();          // trace id (channel or math.name) -> {volts, times, t}
     this.hover = null;              // {x, y} pointer position in canvas CSS px
     this.live = false;              // opt-in per page load so background/unviewed scopes don't starve the GPIB bus
-    this.autoScale = !!view.app.prefs.scopeAuto;
     this.xyMode = !!view.app.prefs.scopeXY;
     this.xyX = view.app.prefs.scopeXYX || this.channels[0] || "CH1";
     this.xyY = view.app.prefs.scopeXYY || this.channels[1] || this.channels[0] || "CH2";
     this.showTable = false;
     this.settingsAt = 0;
+    this.selCh = this.channels[0] || null;
+    this._dragTrig = null;          // {ch, level, moved} while dragging trigger handle
+    this._trigGeom = null;          // {padL, padT, gw, gh, w, divY, ch, ty, clampedTy}
+    this._suppressClick = false;
+    this._wfTimer = null;
     this.status = h("span", { class: "muted small" });
     this.legend = h("div", { class: "scope-legend" });
+    this.ctrlBar = this._buildControlBar();
     this.liveBtn = h("button", { class: "small", onclick: () => this.setLive(!this.live),
       title: "Read enabled channels' waveforms continuously while this page is open" }, "Live");
-    this.autoBtn = h("button", { class: "small", onclick: () => this.setAuto(!this.autoScale),
-      title: "Fit all waveforms to the screen instead of using the scope's V/div and s/div graticule" }, "Auto scale");
     this.xyBtn = h("button", { class: "small", onclick: () => this.setXY(!this.xyMode),
       title: "Plot X-Y (one channel in V/div vs another in V/div)" }, "X-Y");
     this.xyXSel = h("select", { class: "small", hidden: !this.xyMode, onchange: () => {
@@ -69,11 +104,12 @@ export class ScopeDisplay {
     this.tableBox = h("div", { class: "chart-table vna-table", hidden: true });
     this.el = h("div", { class: "card vna" },
       h("div", { class: "card-head" }, h("h2", null, "Oscilloscope"), this.status, h("span", { class: "spacer" }),
-        this.liveBtn, this.autoBtn, this.curBtn, this.channels.length >= 2 ? this.xyBtn : "", this.xyXSel, this.xyYSel,
+        this.liveBtn, this.curBtn, this.channels.length >= 2 ? this.xyBtn : "", this.xyXSel, this.xyYSel,
         h("button", { class: "small", onclick: () => this.readOnce(true), title: "Read enabled waveforms and settings once" }, "Read waveforms"),
         this.tableBtn,
         h("button", { class: "small", onclick: () => this.csv(), title: "Download time-aligned waveforms as CSV" }, "CSV")),
       this.legend,
+      this.ctrlBar,
       this.xyWrap,
       this.wrap,
       this.cursorBar,
@@ -91,22 +127,65 @@ export class ScopeDisplay {
       this.redraw();
     });
     this.canvas.addEventListener("click", (e) => {
+      if (this._suppressClick) { this._suppressClick = false; return; }
       if (!this.cursors) return;
       const r = this.canvas.getBoundingClientRect();
-      const padL = 44, padR = 16, gw = Math.max(1, r.width - padL - padR);
-      const frac = Math.max(0, Math.min(1, (e.clientX - r.left - padL) / gw));
+      const g = this._trigGeom || { padL: 44, gw: Math.max(1, r.width - 90) };
+      const frac = Math.max(0, Math.min(1, (e.clientX - r.left - g.padL) / g.gw));
       if (this.nextCursor === "A") { this.cursorA = frac; this.nextCursor = "B"; }
       else { this.cursorB = frac; this.nextCursor = "A"; }
       this.redraw();
     });
+    this.canvas.addEventListener("mousedown", (e) => {
+      if (e.button !== 0 || !this.d.trig_level) return;
+      const r = this.canvas.getBoundingClientRect();
+      const mx = e.clientX - r.left, my = e.clientY - r.top;
+      if (!this._hitTrigger(mx, my)) return;
+      if (this.view.lockedByOther && this.view.lockedByOther()) return;
+      e.preventDefault();
+      const level = this._yToTrigVolts(my);
+      if (!isFinite(level)) return;
+      this._dragTrig = { ch: this._trigGeom.ch, level, moved: false };
+      this._suppressClick = true;
+      this.canvas.style.cursor = "ns-resize";
+      this.redraw();
+    });
+    this._onWinMove = (e) => {
+      if (!this._dragTrig) return;
+      const r = this.canvas.getBoundingClientRect();
+      const my = e.clientY - r.top;
+      const level = this._yToTrigVolts(my);
+      if (isFinite(level)) {
+        this._dragTrig.level = level;
+        this._dragTrig.moved = true;
+        this.redraw();
+      }
+    };
+    this._onWinUp = () => {
+      if (!this._dragTrig) return;
+      const lvl = this._dragTrig.level;
+      this._dragTrig = null;
+      this.canvas.style.cursor = "";
+      this.redraw();
+      if (isFinite(lvl)) this._setCtrl(this.d.trig_level, null, lvl, false);
+    };
+    window.addEventListener("mousemove", this._onWinMove);
+    window.addEventListener("mouseup", this._onWinUp);
     this.canvas.addEventListener("mousemove", (e) => {
       const r = this.canvas.getBoundingClientRect();
-      this.hover = { x: e.clientX - r.left, y: e.clientY - r.top };
+      const mx = e.clientX - r.left, my = e.clientY - r.top;
+      this.hover = { x: mx, y: my };
+      if (!this._dragTrig) {
+        if (this._hitTrigger(mx, my)) this.canvas.style.cursor = "ns-resize";
+        else if (this.cursors) this.canvas.style.cursor = "crosshair";
+        else this.canvas.style.cursor = "";
+      }
       this.redraw();
     });
     this.canvas.addEventListener("mouseleave", () => {
       this.hover = null;
       this.tip.hidden = true;
+      if (!this._dragTrig) this.canvas.style.cursor = "";
       this.redraw();
     });
     this.ro = new ResizeObserver(() => {
@@ -122,7 +201,6 @@ export class ScopeDisplay {
     this.onTheme = () => this.redraw();
     this.mq.addEventListener("change", this.onTheme);
     this.build();
-    this.setAuto(this.autoScale);
     this.setCursors(this.cursors);
     this.setXY(this.xyMode);
     this.setLive(this.live);
@@ -136,6 +214,9 @@ export class ScopeDisplay {
   destroy() {
     this.dead = true;
     this.live = false;
+    if (this._wfTimer) clearTimeout(this._wfTimer);
+    window.removeEventListener("mousemove", this._onWinMove);
+    window.removeEventListener("mouseup", this._onWinUp);
     document.removeEventListener("visibilitychange", this.onVis);
     this.ro.disconnect();
     this.mq.removeEventListener("change", this.onTheme);
@@ -257,13 +338,6 @@ export class ScopeDisplay {
     this.view.app.prefs.scopeLive = this.live;
     this.liveBtn.classList.toggle("on", this.live);
     if (this.live && !this.running) this._loop();
-  }
-
-  setAuto(on) {
-    this.autoScale = !!on;
-    this.view.app.prefs.scopeAuto = this.autoScale;
-    this.autoBtn.classList.toggle("on", this.autoScale);
-    this.redraw();
   }
 
   setXY(on) {
@@ -389,9 +463,200 @@ export class ScopeDisplay {
     }
   }
 
+  // -- header controls & graphical trigger ------------------------------------------------------
+  _ctrlBounds(name, ch) {
+    const m = this.view.model, d = (m.controls || {})[name] || {};
+    const lim = (this.view.limits || {})[this.key(name, ch)] || {};
+    const resolve = (v) => {
+      if (typeof v === "string" && ch) {
+        const mt = v.match(/^\{channel\.([A-Za-z_]\w*)\}$/);
+        if (mt) return (m.channels[ch] || {})[mt[1]];
+      }
+      return v;
+    };
+    const lo = lim.min != null ? lim.min : resolve(d.min);
+    const hi = lim.max != null ? lim.max : resolve(d.max);
+    return [lo != null ? Number(lo) : null, hi != null ? Number(hi) : null];
+  }
+
+  async _setCtrl(name, ch, value, refreshWf) {
+    if (!name) return;
+    const key = this.key(name, ch);
+    const ok = await this.view.set(key, value);
+    if (ok && refreshWf && !this.live && !this.dead) {
+      if (this._wfTimer) clearTimeout(this._wfTimer);
+      this._wfTimer = setTimeout(() => { this._wfTimer = null; this.readOnce(false).catch(() => {}); }, 250);
+    }
+  }
+
+  _buildControlBar() {
+    const m = this.view.model, ctrls = m.controls || {};
+    this._ui = {};
+    const bar = h("div", { class: "scope-controls" });
+
+    // Channel group
+    const chGrp = h("div", { class: "scope-ctrl-group" });
+    if (this.channels.length > 1) {
+      const chSel = h("select", { class: "small", "aria-label": "Selected channel", onchange: () => {
+        this.selCh = chSel.value;
+        this._syncControls();
+        this._renderLegend();
+      } }, this.channels.map((c) => h("option", { value: c, selected: c === this.selCh }, c)));
+      this._ui.chSel = chSel;
+      chGrp.appendChild(chSel);
+    }
+    if (this.d.enabled && ctrls[this.d.enabled]) {
+      const onBtn = h("button", { class: "small", "data-write": true, title: "Toggle channel on/off", onclick: () => {
+        this._setCtrl(this.d.enabled, this.selCh, this.enabled(this.selCh) ? "off" : "on", true);
+      } }, "ON");
+      this._ui.chOn = onBtn;
+      chGrp.appendChild(onBtn);
+    }
+    const makeNumCtrl = (label, name, unit, isPerCh, stepFn, refreshWf) => {
+      if (!name || !ctrls[name]) return null;
+      const inp = h("input", { type: "text", class: "scope-num", "data-write": true, "aria-label": label });
+      const commit = () => {
+        const v = parseSiNum(inp.value);
+        if (!isFinite(v)) { this._syncControls(); return; }
+        const ch = isPerCh ? this.selCh : null;
+        const [lo, hi] = this._ctrlBounds(name, ch);
+        let c = v;
+        if (lo != null && c < lo) c = lo;
+        if (hi != null && c > hi) c = hi;
+        inp.blur();
+        this._setCtrl(name, ch, c, refreshWf);
+      };
+      inp.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") commit();
+        else if (e.key === "Escape") { inp.blur(); this._syncControls(); }
+      });
+      inp.addEventListener("change", commit);
+      const step = (dir) => {
+        const ch = isPerCh ? this.selCh : null;
+        const [lo, hi] = this._ctrlBounds(name, ch);
+        const raw = this.val(name, ch);
+        const next = stepFn(raw != null ? Number(raw) : 0, dir, lo, hi, ch);
+        if (isFinite(next)) this._setCtrl(name, ch, next, refreshWf);
+      };
+      const wrap = h("span", { class: "scope-ctrl" },
+        h("span", { class: "scope-ctrl-lbl" }, label),
+        h("button", { class: "small scope-step", "data-write": true, title: "Decrease " + label, onclick: () => step(-1) }, "−"),
+        inp,
+        h("button", { class: "small scope-step", "data-write": true, title: "Increase " + label, onclick: () => step(1) }, "+"));
+      return { wrap, inp, unit };
+    };
+
+    const scCtrl = makeNumCtrl("V/div", this.d.scale, "V", true, (cur, dir, lo, hi) => step125(cur, dir, lo, hi), true);
+    if (scCtrl) { this._ui.scale = scCtrl; chGrp.appendChild(scCtrl.wrap); }
+
+    const posCtrl = makeNumCtrl("Pos", this.d.position, "div", true, (cur, dir, lo, hi) => {
+      let n = Number((cur + dir * 0.5).toFixed(3));
+      if (lo != null && n < lo) n = lo;
+      if (hi != null && n > hi) n = hi;
+      return n;
+    }, true);
+    if (posCtrl) { this._ui.position = posCtrl; chGrp.appendChild(posCtrl.wrap); }
+
+    const offCtrl = makeNumCtrl("Off", this.d.offset, "V", true, (cur, dir, lo, hi, ch) => {
+      const sc = Number(this.val(this.d.scale, ch)) || 1;
+      let n = Number((cur + dir * sc * 0.5).toPrecision(4));
+      if (lo != null && n < lo) n = lo;
+      if (hi != null && n > hi) n = hi;
+      return n;
+    }, true);
+    if (offCtrl) { this._ui.offset = offCtrl; chGrp.appendChild(offCtrl.wrap); }
+
+    if (chGrp.childNodes.length) bar.appendChild(chGrp);
+
+    // Horizontal group
+    const hCtrl = makeNumCtrl("s/div", this.d.time_scale, "s", false, (cur, dir, lo, hi) => step125(cur, dir, lo, hi), true);
+    if (hCtrl) {
+      this._ui.time_scale = hCtrl;
+      bar.appendChild(h("div", { class: "scope-ctrl-group" }, hCtrl.wrap));
+    }
+
+    // Trigger group
+    const tGrp = h("div", { class: "scope-ctrl-group" });
+    if (this.d.trig_source && ctrls[this.d.trig_source]) {
+      const td = ctrls[this.d.trig_source];
+      const tSel = h("select", { class: "small", "data-write": true, "aria-label": "Trigger source", onchange: () => {
+        this._setCtrl(this.d.trig_source, null, tSel.value, false);
+      } }, (td.order || Object.keys(td.options || {})).map((k) => h("option", { value: k }, k)));
+      this._ui.trig_source = tSel;
+      tGrp.appendChild(h("span", { class: "scope-ctrl" }, h("span", { class: "scope-ctrl-lbl" }, "Trig"), tSel));
+    }
+    const tlCtrl = makeNumCtrl("Lvl", this.d.trig_level, "V", false, (cur, dir, lo, hi) => {
+      const tSrc = this.d.trig_source ? this.val(this.d.trig_source, null) : this.selCh;
+      const sc = Number(this.val(this.d.scale, this.channels.includes(tSrc) ? tSrc : this.selCh)) || 1;
+      let n = Number((cur + dir * sc * 0.25).toPrecision(4));
+      if (lo != null && n < lo) n = lo;
+      if (hi != null && n > hi) n = hi;
+      return n;
+    }, false);
+    if (tlCtrl) { this._ui.trig_level = tlCtrl; tGrp.appendChild(tlCtrl.wrap); }
+    if (tGrp.childNodes.length) bar.appendChild(tGrp);
+
+    return bar;
+  }
+
+  _syncControls() {
+    if (!this._ui) return;
+    const ch = this.selCh;
+    if (this._ui.chSel && document.activeElement !== this._ui.chSel && ch) this._ui.chSel.value = ch;
+    if (this._ui.chOn) {
+      const on = this.enabled(ch);
+      this._ui.chOn.textContent = on ? "ON" : "OFF";
+      this._ui.chOn.classList.toggle("on", on);
+    }
+    const setInp = (ctrl, val, fmt) => {
+      if (!ctrl || document.activeElement === ctrl.inp) return;
+      ctrl.inp.value = val == null || !isFinite(Number(val)) ? "" : fmt(Number(val));
+    };
+    setInp(this._ui.scale, this.val(this.d.scale, ch), (v) => siText(v, "V"));
+    setInp(this._ui.position, this.d.position ? this.val(this.d.position, ch) : null, (v) => numText(Number(v.toPrecision(3))) + " div");
+    setInp(this._ui.offset, this.d.offset ? this.val(this.d.offset, ch) : null, (v) => siText(v, "V"));
+    setInp(this._ui.time_scale, this.val(this.d.time_scale, null), (v) => siText(v, "s"));
+    if (this._ui.trig_source && document.activeElement !== this._ui.trig_source) {
+      const ts = this.val(this.d.trig_source, null);
+      if (ts != null) this._ui.trig_source.value = String(ts);
+    }
+    const tLvl = this._dragTrig ? this._dragTrig.level : (this.d.trig_level ? this.val(this.d.trig_level, null) : null);
+    setInp(this._ui.trig_level, tLvl, (v) => siText(v, "V"));
+  }
+
+  _hitTrigger(mx, my) {
+    const g = this._trigGeom;
+    if (!g || !this.d.trig_level) return false;
+    // Right-margin handle badge (always grabbable, even when clamped off-screen)
+    if (mx >= g.padL + g.gw - 6 && mx <= g.w && Math.abs(my - g.clampedTy) <= 14) return true;
+    // Horizontal trigger dashed line across graticule (when on-screen and cursors not active)
+    if (!this.cursors && g.ty >= g.padT && g.ty <= g.padT + g.gh &&
+        mx >= g.padL && mx <= g.padL + g.gw && Math.abs(my - g.ty) <= 6) return true;
+    return false;
+  }
+
+  _yToTrigVolts(my) {
+    const g = this._trigGeom;
+    if (!g || !g.ch) return NaN;
+    const rawSc = this.val(this.d.scale, g.ch);
+    const sc = rawSc != null && Number(rawSc) > 0 ? Number(rawSc) : 1;
+    const pos = Number(this.val(this.d.position, g.ch) ?? 0);
+    const off = Number(this.val(this.d.offset, g.ch) ?? 0);
+    const clampedY = Math.max(g.padT, Math.min(g.padT + g.gh, my));
+    const divs = (0.5 - (clampedY - g.padT) / g.gh) * g.divY;
+    let v = (divs - pos) * sc + off;
+    const [lo, hi] = this._ctrlBounds(this.d.trig_level, null);
+    if (lo != null && v < lo) v = lo;
+    if (hi != null && v > hi) v = hi;
+    const q = Math.max(sc / 100, 1e-6);
+    v = Math.round(v / q) * q;
+    return Number(v.toPrecision(4));
+  }
+
   // -- drawing ----------------------------------------------------------------------------------
   redraw() {
     this._renderLegend();
+    this._syncControls();
     this._drawCanvas();
     if (this.showTable) this._renderTable();
   }
@@ -408,10 +673,29 @@ export class ScopeDisplay {
     }
     this.channels.forEach((ch, idx) => {
       const on = this.enabled(ch);
-      const sc = Number(this.val(this.d.scale, ch));
+      const rawSc = this.val(this.d.scale, ch);
+      const sc = rawSc != null ? Number(rawSc) : NaN;
+      const rawPos = this.d.position ? this.val(this.d.position, ch) : null;
+      const pos = rawPos != null ? Number(rawPos) : 0;
+      const rawOff = this.d.offset ? this.val(this.d.offset, ch) : null;
+      const off = rawOff != null ? Number(rawOff) : 0;
       const cp = this.d.coupling ? this.val(this.d.coupling, ch) : null;
-      const lbl = (ch || "CH1") + (on ? (isFinite(sc) ? ": " + siText(sc, "V/div") : "") + (cp ? " " + cp : "") : ": off");
-      const pill = h("span", { class: "scope-pill" + (on ? "" : " off") },
+      let lbl = ch || "CH1";
+      if (!on) {
+        lbl += ": off";
+      } else {
+        const parts = [];
+        if (isFinite(sc) && sc > 0) parts.push(siText(sc, "V/div"));
+        if (cp) parts.push(cp);
+        if (isFinite(pos) && Math.abs(pos) >= 1e-3) parts.push("pos " + numText(Number(pos.toPrecision(3))) + " div");
+        if (isFinite(off) && Math.abs(off) >= 1e-9) parts.push("off " + siText(off, "V"));
+        if (parts.length) lbl += ": " + parts.join(" ");
+      }
+      const pill = h("span", {
+        class: "scope-pill clickable" + (on ? "" : " off") + (ch === this.selCh ? " sel" : ""),
+        title: "Select " + (ch || "CH1") + " in the controls bar",
+        onclick: () => { this.selCh = ch; this._syncControls(); this._renderLegend(); },
+      },
         h("span", { class: "scope-swatch", style: "background:" + (on ? this.color(idx) : "var(--muted)") }),
         lbl);
       this.legend.appendChild(pill);
@@ -445,7 +729,7 @@ export class ScopeDisplay {
     ctx.fillStyle = bg;
     ctx.fillRect(0, 0, w, ht);
 
-    const padL = 44, padR = 16, padT = 16, padB = 26;
+    const padL = 44, padR = 46, padT = 16, padB = 26;
     const gw = w - padL - padR, gh = ht - padT - padB;
     const divX = Number(this.d.divisions_x || 10);
     const divY = Number(this.d.divisions_y || 8);
@@ -496,9 +780,10 @@ export class ScopeDisplay {
     }
 
     let tMin = 0, tMax = 1;
-    const ts = Number(this.val(this.d.time_scale, null));
+    const rawTs = this.val(this.d.time_scale, null);
+    const ts = rawTs != null ? Number(rawTs) : NaN;
     const tpDiv = Number(this.val(this.d.time_position, null) ?? 50) / Number(this.d.time_position_per_division || 10);
-    if (!this.autoScale && isFinite(ts) && ts > 0) {
+    if (isFinite(ts) && ts > 0) {
       tMin = -tpDiv * ts;
       tMax = (divX - tpDiv) * ts;
     } else if (allTraces.length) {
@@ -507,21 +792,14 @@ export class ScopeDisplay {
       if (!(tMax > tMin)) { tMin = 0; tMax = 1; }
     }
 
-    // Auto-scale vertical bounds across all active traces if Auto scale is on
-    let autoVMin = -4, autoVMax = 4;
-    if (this.autoScale && allTraces.length) {
-      let lo = Infinity, hi = -Infinity;
-      for (const a of allTraces) {
-        for (const v of a.rec.volts) {
-          if (v != null && isFinite(v)) { if (v < lo) lo = v; if (v > hi) hi = v; }
-        }
-      }
-      if (isFinite(lo) && isFinite(hi)) {
-        const span = Math.max(hi - lo, 1e-6);
-        autoVMin = lo - 0.1 * span;
-        autoVMax = hi + 0.1 * span;
-      }
-    }
+    const chY = (ch, v) => {
+      const rawSc = this.val(this.d.scale, ch);
+      const sc = rawSc != null && Number(rawSc) > 0 ? Number(rawSc) : 1;
+      const pos = Number(this.val(this.d.position, ch) ?? 0);
+      const off = Number(this.val(this.d.offset, ch) ?? 0);
+      const divs = (v - off) / sc + pos;     // divisions above center, matching physical screen
+      return padT + gh * (0.5 - divs / divY);
+    };
 
     const xOf = (t) => padL + ((t - tMin) / (tMax - tMin)) * gw;
     const drawSeries = (rec, color, yOf) => {
@@ -544,16 +822,7 @@ export class ScopeDisplay {
     ctx.rect(padL, padT, gw, gh);
     ctx.clip();
     for (const { ch, idx, rec } of active) {
-      const sc = Number(this.val(this.d.scale, ch));
-      const pos = Number(this.val(this.d.position, ch) ?? 0);
-      const off = Number(this.val(this.d.offset, ch) ?? 0);
-      drawSeries(rec, this.color(idx), (v) => {
-        if (this.autoScale || !isFinite(sc) || sc <= 0) {
-          return padT + gh - ((v - autoVMin) / (autoVMax - autoVMin)) * gh;
-        }
-        const divs = (v - off) / sc + pos;     // divisions above center
-        return padT + gh * (0.5 - divs / divY);
-      });
+      drawSeries(rec, this.color(idx), (v) => chY(ch, v));
     }
     for (const { idx, rec } of timeMath) {
       let mLo = Infinity, mHi = -Infinity;
@@ -561,67 +830,100 @@ export class ScopeDisplay {
         if (v != null && isFinite(v)) { if (v < mLo) mLo = v; if (v > mHi) mHi = v; }
       }
       const mSpan = isFinite(mLo) && isFinite(mHi) ? Math.max(mHi - mLo, 1e-6) : 1;
-      const mMin = this.autoScale ? autoVMin : mLo - 0.1 * mSpan;
-      const mMax = this.autoScale ? autoVMax : mHi + 0.1 * mSpan;
+      const mMin = mLo - 0.1 * mSpan;
+      const mMax = mHi + 0.1 * mSpan;
       drawSeries(rec, this.mathColor(idx), (v) => padT + gh - ((v - mMin) / (mMax - mMin)) * gh);
     }
     ctx.restore();
 
-    // Ground reference markers on left edge (1▸..4▸)
+    // Ground/reference markers on left edge (1▸..4▸ at channel position; 1▴/1▾ if off-screen)
     ctx.font = "11px system-ui, sans-serif";
     ctx.textBaseline = "middle";
     ctx.textAlign = "left";
     for (const { ch, idx } of active) {
-      let gy;
-      if (this.autoScale) {
-        gy = padT + gh - ((0 - autoVMin) / (autoVMax - autoVMin)) * gh;
+      const pos = Number(this.val(this.d.position, ch) ?? 0);
+      const gy = padT + gh * (0.5 - pos / divY);
+      ctx.fillStyle = this.color(idx);
+      if (gy < padT) {
+        ctx.fillText((idx + 1) + "▴", 4, padT + 6);
+      } else if (gy > padT + gh) {
+        ctx.fillText((idx + 1) + "▾", 4, padT + gh - 6);
       } else {
-        const pos = Number(this.val(this.d.position, ch) ?? 0);
-        gy = padT + gh * (0.5 - pos / divY);
-      }
-      if (gy >= padT && gy <= padT + gh) {
-        ctx.fillStyle = this.color(idx);
         ctx.fillText((idx + 1) + "▸", 4, gy);
       }
     }
 
     // Trigger time marker (▾ T) at top (t = 0)
+    ctx.fillStyle = textCol;
+    ctx.font = "11px system-ui, sans-serif";
+    ctx.textBaseline = "bottom";
     if (0 >= tMin && 0 <= tMax) {
-      const tx = xOf(0);
-      ctx.fillStyle = textCol;
-      ctx.font = "11px system-ui, sans-serif";
       ctx.textAlign = "center";
-      ctx.textBaseline = "bottom";
-      ctx.fillText("▾ T", tx, padT - 1);
+      ctx.fillText("▾ T", xOf(0), padT - 1);
+    } else if (0 < tMin) {
+      ctx.textAlign = "left";
+      ctx.fillText("◂ T", padL, padT - 1);
+    } else {
+      ctx.textAlign = "right";
+      ctx.fillText("T ▸", padL + gw, padT - 1);
     }
 
-    // Trigger level marker (◂ T) on right edge & horizontal dashed line
+    // Trigger level marker (draggable handle on right edge & horizontal dashed line)
     const tSrc = this.d.trig_source ? this.val(this.d.trig_source, null) : null;
-    const tLvl = this.d.trig_level ? Number(this.val(this.d.trig_level, null)) : NaN;
+    const rawTLvl = this.d.trig_level ? this.val(this.d.trig_level, null) : null;
+    const tLvl = this._dragTrig ? this._dragTrig.level : (rawTLvl != null ? Number(rawTLvl) : NaN);
+    this._trigGeom = null;
     if (isFinite(tLvl)) {
-      let ty = null;
       const srcIdx = this.channels.indexOf(tSrc);
       const srcCol = srcIdx >= 0 ? this.color(srcIdx) : textCol;
-      if (this.autoScale) {
-        ty = padT + gh - ((tLvl - autoVMin) / (autoVMax - autoVMin)) * gh;
-      } else if (srcIdx >= 0) {
-        const scT = Number(this.val(this.d.scale, tSrc));
-        const posT = Number(this.val(this.d.position, tSrc) ?? 0);
-        const offT = Number(this.val(this.d.offset, tSrc) ?? 0);
-        if (isFinite(scT) && scT > 0) ty = padT + gh * (0.5 - ((tLvl - offT) / scT + posT) / divY);
-      }
-      if (ty !== null && ty >= padT && ty <= padT + gh) {
+      if (srcIdx >= 0) {
+        const ty = chY(tSrc, tLvl);
+        const clampedTy = Math.max(padT + 9, Math.min(padT + gh - 9, ty));
+        this._trigGeom = { padL, padT, gw, gh, w, divY, ch: tSrc, ty, clampedTy };
+        const dragging = !!this._dragTrig;
+        const onScreen = ty >= padT && ty <= padT + gh;
+        if (onScreen) {
+          ctx.save();
+          ctx.strokeStyle = srcCol;
+          ctx.lineWidth = dragging ? 1.8 : 1.1;
+          ctx.globalAlpha = dragging ? 0.9 : 0.5;
+          ctx.setLineDash([5, 4]);
+          ctx.beginPath(); ctx.moveTo(padL, ty); ctx.lineTo(padL + gw, ty); ctx.stroke();
+          ctx.restore();
+        }
+        // Draggable trigger tag on right edge
+        const bx = padL + gw + 4, bw = padR - 8, bh = 18, by = clampedTy - bh / 2;
         ctx.save();
-        ctx.strokeStyle = srcCol;
-        ctx.globalAlpha = 0.45;
-        ctx.setLineDash([5, 5]);
-        ctx.beginPath(); ctx.moveTo(padL, ty); ctx.lineTo(padL + gw, ty); ctx.stroke();
-        ctx.restore();
         ctx.fillStyle = srcCol;
-        ctx.font = "11px system-ui, sans-serif";
-        ctx.textAlign = "right";
+        ctx.globalAlpha = dragging ? 1 : 0.88;
+        ctx.beginPath();
+        ctx.moveTo(bx, clampedTy);
+        ctx.lineTo(bx + 6, by);
+        ctx.lineTo(bx + bw, by);
+        ctx.lineTo(bx + bw, by + bh);
+        ctx.lineTo(bx + 6, by + bh);
+        ctx.closePath();
+        ctx.fill();
+        ctx.fillStyle = dark ? "#0f172a" : "#ffffff";
+        ctx.font = "bold 10px system-ui, sans-serif";
+        ctx.textAlign = "center";
         ctx.textBaseline = "middle";
-        ctx.fillText("◂T", w - 2, ty);
+        const tag = ty < padT ? "▴T" : ty > padT + gh ? "▾T" : "T";
+        ctx.fillText(tag, bx + 6 + (bw - 6) / 2, clampedTy);
+        if (dragging) {
+          const lbl = "T: " + siText(tLvl, "V");
+          ctx.font = "bold 11px system-ui, sans-serif";
+          const tw = ctx.measureText(lbl).width + 12;
+          const lx = padL + gw - tw - 6, ly = clampedTy - 10;
+          ctx.fillStyle = dark ? "rgba(15,23,42,0.92)" : "rgba(255,255,255,0.94)";
+          ctx.strokeStyle = srcCol;
+          ctx.lineWidth = 1.2;
+          ctx.fillRect(lx, ly, tw, 20);
+          ctx.strokeRect(lx, ly, tw, 20);
+          ctx.fillStyle = srcCol;
+          ctx.fillText(lbl, lx + tw / 2, clampedTy);
+        }
+        ctx.restore();
       }
     }
 
@@ -639,17 +941,11 @@ export class ScopeDisplay {
         let mLo = Infinity, mHi = -Infinity;
         for (const x of tr.rec.volts) if (x != null && isFinite(x)) { if (x < mLo) mLo = x; if (x > mHi) mHi = x; }
         const mSpan = isFinite(mLo) && isFinite(mHi) ? Math.max(mHi - mLo, 1e-6) : 1;
-        const mMin = this.autoScale ? autoVMin : mLo - 0.1 * mSpan;
-        const mMax = this.autoScale ? autoVMax : mHi + 0.1 * mSpan;
+        const mMin = mLo - 0.1 * mSpan;
+        const mMax = mHi + 0.1 * mSpan;
         return padT + gh - ((v - mMin) / (mMax - mMin)) * gh;
       }
-      const sc = Number(this.val(this.d.scale, tr.ch));
-      const pos = Number(this.val(this.d.position, tr.ch) ?? 0);
-      const off = Number(this.val(this.d.offset, tr.ch) ?? 0);
-      if (this.autoScale || !isFinite(sc) || sc <= 0) {
-        return padT + gh - ((v - autoVMin) / (autoVMax - autoVMin)) * gh;
-      }
-      return padT + gh * (0.5 - ((v - off) / sc + pos) / divY);
+      return chY(tr.ch, v);
     };
     const traceRefs = [
       ...active.map((a) => ({ label: a.ch || "CH1", ch: a.ch, rec: a.rec, color: this.color(a.idx), isMath: false })),
@@ -711,7 +1007,7 @@ export class ScopeDisplay {
     ctx.fillText(siText(tMax, "s"), padL + gw, padT + gh + 6);
 
     // Hover crosshair & tooltip
-    if (this.hover && allTraces.length && this.hover.x >= padL && this.hover.x <= padL + gw &&
+    if (!this._dragTrig && this.hover && allTraces.length && this.hover.x >= padL && this.hover.x <= padL + gw &&
         this.hover.y >= padT && this.hover.y <= padT + gh) {
       const tHover = tMin + ((this.hover.x - padL) / gw) * (tMax - tMin);
       ctx.strokeStyle = axis;
@@ -748,7 +1044,7 @@ export class ScopeDisplay {
     ctx.fillStyle = bg;
     ctx.fillRect(0, 0, w, ht);
 
-    const padL = 44, padR = 16, padT = 16, padB = 26;
+    const padL = 44, padR = 46, padT = 16, padB = 26;
     const gw = w - padL - padR, gh = ht - padT - padB;
     const divX = Number(this.d.divisions_x || 10), divY = Number(this.d.divisions_y || 8);
     ctx.strokeStyle = grid;
@@ -767,30 +1063,17 @@ export class ScopeDisplay {
     ctx.beginPath(); ctx.moveTo(padL, cy); ctx.lineTo(padL + gw, cy); ctx.stroke();
 
     const rx = this.data.get(this.xyX), ry = this.data.get(this.xyY);
-    const scX = Number(this.val(this.d.scale, this.xyX));
-    const scY = Number(this.val(this.d.scale, this.xyY));
+    const rawScX = this.val(this.d.scale, this.xyX);
+    const rawScY = this.val(this.d.scale, this.xyY);
+    const scX = rawScX != null && Number(rawScX) > 0 ? Number(rawScX) : 1;
+    const scY = rawScY != null && Number(rawScY) > 0 ? Number(rawScY) : 1;
     const posX = Number(this.val(this.d.position, this.xyX) ?? 0);
     const posY = Number(this.val(this.d.position, this.xyY) ?? 0);
     const offX = Number(this.val(this.d.offset, this.xyX) ?? 0);
     const offY = Number(this.val(this.d.offset, this.xyY) ?? 0);
 
-    let xMin = -divX / 2, xMax = divX / 2, yMin = -divY / 2, yMax = divY / 2;
-    if (this.autoScale && rx && ry) {
-      const xs = rx.volts.filter((v) => v != null && isFinite(v));
-      const ys = ry.volts.filter((v) => v != null && isFinite(v));
-      if (xs.length && ys.length) {
-        const xl = Math.min(...xs), xh = Math.max(...xs), xsP = Math.max(xh - xl, 1e-6);
-        const yl = Math.min(...ys), yh = Math.max(...ys), ysP = Math.max(yh - yl, 1e-6);
-        xMin = xl - 0.1 * xsP; xMax = xh + 0.1 * xsP;
-        yMin = yl - 0.1 * ysP; yMax = yh + 0.1 * ysP;
-      }
-    }
-    const xOf = (v) => (this.autoScale || !isFinite(scX) || scX <= 0)
-      ? padL + ((v - xMin) / (xMax - xMin)) * gw
-      : padL + gw * (0.5 + ((v - offX) / scX + posX) / divX);
-    const yOf = (v) => (this.autoScale || !isFinite(scY) || scY <= 0)
-      ? padT + gh - ((v - yMin) / (yMax - yMin)) * gh
-      : padT + gh * (0.5 - ((v - offY) / scY + posY) / divY);
+    const xOf = (v) => padL + gw * (0.5 + ((v - offX) / scX + posX) / divX);
+    const yOf = (v) => padT + gh * (0.5 - ((v - offY) / scY + posY) / divY);
 
     if (rx && ry) {
       const n = Math.min(rx.volts.length, ry.volts.length);
@@ -814,8 +1097,8 @@ export class ScopeDisplay {
     ctx.font = "11px system-ui, sans-serif";
     ctx.textBaseline = "top";
     ctx.textAlign = "center";
-    const xLbl = "X (" + this.xyX + "): " + (isFinite(scX) && scX > 0 && !this.autoScale ? siText(scX, "V/div") : "auto");
-    const yLbl = "Y (" + this.xyY + "): " + (isFinite(scY) && scY > 0 && !this.autoScale ? siText(scY, "V/div") : "auto");
+    const xLbl = "X (" + this.xyX + "): " + siText(scX, "V/div");
+    const yLbl = "Y (" + this.xyY + "): " + siText(scY, "V/div");
     ctx.fillText(xLbl + " · " + yLbl, padL + gw / 2, padT + gh + 6);
   }
 
