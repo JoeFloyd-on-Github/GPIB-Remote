@@ -104,6 +104,9 @@ class TypeSimInstrument:
                 self.state[key] = v
         self.outq, self.errors = [], []
         self.status_byte = 0
+        for d in dtype.readouts.values():
+            if d.get("ready_bit"):
+                self.status_byte |= int(d["ready_bit"])
         self.remote = False
         self.triggers = 0
         self.log = []  # commands received, for tests

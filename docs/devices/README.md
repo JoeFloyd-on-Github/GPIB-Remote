@@ -15,7 +15,7 @@ file as downloaded.
 | HP 8714ES RF network analyzer | `hp.8714es` 1.3.0 | 16 | Programmer's Guide (added later); every command also checked on the analyzer | [hp-8714es](hp-8714es/README.md) |
 | Tektronix TDS 684B oscilloscope | `tektronix.tds684b` 1.1.3 | 29 | TDS Family Programmer Manual (`070-9876-00`); bench check passed | [tektronix-tds684b](tektronix-tds684b/README.md) |
 | Tektronix TDS 754C oscilloscope | `tektronix.tds754c` 1.0.0 | 28 | TDS Family Programmer Manual (`070-9876-00`); bench check | [tektronix-tds754c](tektronix-tds754c/README.md) |
-| HP 5334A universal counter | `hp.5334a` 1.0.0 | 3 | Operating and Programming Manual (`05334-90029`/`05334-90047`); bench check | [hp-5334a](hp-5334a/README.md) |
+| HP 5334A universal counter | `hp.5334a` 1.0.2 | 3 | Operating and Programming Manual (`05334-90029`/`05334-90047`); bench check | [hp-5334a](hp-5334a/README.md) |
 
 Types made in earlier sessions name their manuals in the type file (`references:`) but no copy
 was kept: Agilent E3631A (User's Guide, chapter 4). The 3457A's Operating Manual was added

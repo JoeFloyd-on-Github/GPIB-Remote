@@ -37,7 +37,7 @@ All on GPIB board 0 of the Pi.
 | 23 | HP 3457A DMM | `dmm3457` | `hp.3457a` 1.3.1 | no | DC volts and ohms (7.5 digits, NPLC 100); AC not yet | [hp-3457a](docs/devices/hp-3457a/README.md) |
 | 29 | Tektronix TDS 684B oscilloscope | `scope` | `tektronix.tds684b` 1.1.4 | no | `1.1.4` parses `*OPT?` (`opt_2f`, `opt_1m`) and filters enum options by installed hardware options | [tektronix-tds684b](docs/devices/tektronix-tds684b/README.md) |
 | 28 | Tektronix TDS 754C oscilloscope | `tds754c` | `tektronix.tds754c` 1.0.1 | no | Option `1M` (no `2F`); `1.0.1` parses `*OPT?` and hides `DIFF`/`INT`/`FFT` automatically | [tektronix-tds754c](docs/devices/tektronix-tds754c/README.md) |
-| 3 | HP 5334A universal counter | `cnt5334a` | `hp.5334a` 1.0.0 | no | `ID`, `TE`, `read`, and `check` on addr 3 (doesn't show in `FindLstn`) | [hp-5334a](docs/devices/hp-5334a/README.md) |
+| 3 | HP 5334A universal counter | `cnt5334a` | `hp.5334a` 1.0.2 | no | `ID`, `TE`, `read`, and `check` on addr 3 (doesn't show in `FindLstn`); `1.0.2` uses `ready_bit: 1` serial-poll readiness check | [hp-5334a](docs/devices/hp-5334a/README.md) |
 
 The E3631A was at address 5 in the first sessions; the 6632A has that address now. Check with
 `gpibctl listeners` before assuming an address.

@@ -471,6 +471,7 @@ Every readout has exactly one source:
 | `poll` | none (on demand) | Read at this interval while someone is subscribed to the instance (`3s`, `500ms`). See below. |
 | `trigger` | none | `get`: send a GPIB Group Execute Trigger before reading (talk-only) or before the query. |
 | `clear_srq` | false | Follow the query with a serial poll, for an instrument that raises SRQ when it answers (the 3455A's `B`). |
+| `ready_bit` | none | An integer status-byte bitmask (`1`..`255`) checked by serial poll before reading (`query` or `read: true`). When `(status_byte & ready_bit) == 0`, the server skips the read and returns the last cached value (or `null` with source `not_ready`), keeping the instrument online without stalling the bus (e.g. `ready_bit: 1` for the HP 5334A's Data Ready bit). |
 | `unless` | none | `{control: [values]}`: while that control (same channel) has one of those values, the readout isn't polled, and a get is refused with "isn't available while ...". For queries the instrument refuses in some modes (the 8714ES marker value in Smith format). |
 | `only` | none | The opposite: read only while the control has one of the values. |
 | `block` | none | Read the answer as an IEEE 488.2 definite-length binary block (`#<n><length><bytes>`): `float32`, `float64` (big-endian), `float32_swapped`, `float64_swapped` (little-endian). Needs `query` and `parse: list`. Much faster than ASCII for long traces. |
@@ -979,8 +980,8 @@ client's commands come in between. `connection.timeout` covers the whole operati
 | Get a control with `get` | [`select`] query `get`; parse; source `read` |
 | Get a control with `infer`/`readback` | get the source readout; decode |
 | Get a control with neither | no bus traffic: the last value set (`assumed`) or `unknown` |
-| Get a readout with `query` | [`select`] [GET trigger] query; [`add` query]; [serial poll if `clear_srq`]; parse; overload check; publish to subscribers; update decoded readouts and inferred controls |
-| Get a talk-only readout | [GET trigger] read |
+| Get a readout with `query` | [serial poll if `ready_bit`, skip if unset] [`select`] [GET trigger] query; [`add` query]; [serial poll if `clear_srq`]; parse; overload check; publish to subscribers; update decoded readouts and inferred controls |
+| Get a talk-only readout | [serial poll if `ready_bit`, skip if unset] [GET trigger] read |
 | Set | check the kind and limits (refused before sending if wrong); [drain errors] [`select`] write `set`; [`complete` query if `wait`]; [query `get`]; [read errors]; publish; [read the `readback` source]; [`rereads`]; remember for `restore` |
 | Action | [`select`] write each `send`; [`complete` if `wait`]; then `resets`, `refresh`, `assumes` |
 | Identify | query `identify.probe`, match it against `identify.match` |

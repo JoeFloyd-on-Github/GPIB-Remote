@@ -253,6 +253,18 @@ class InstanceRuntime:
     def _wait_step(self):
         return ("q", self.t.complete_query)
 
+    async def _serial_poll(self, timeout=None):
+        """Serial poll and return the status byte (int), updating online status."""
+        try:
+            stb = await self.bus.call("serial_poll", self.pad, self.sad,
+                                      self.t.timeout if timeout is None else timeout)
+        except Exception as exc:
+            self._set_online(False, str(exc))
+            raise
+        self._last_ok = time.monotonic()
+        self._set_online(True)
+        return stb
+
     async def check_presence(self):
         """Serial poll: answers when the instrument is on, without putting it in remote."""
         self._last_presence = time.monotonic()
@@ -320,6 +332,10 @@ class InstanceRuntime:
             # Can't be asked; read the status readout it is decoded from (which publishes it).
             await self.get(self._infer_source(name, ch))
             return self.cache.get(key) or {"value": None, "t": None, "source": "unknown"}
+        if section == "readouts" and fresh and d.get("ready_bit"):
+            stb = await self._serial_poll()
+            if not (stb & int(d["ready_bit"])):
+                return self.cache.get(key) or {"value": None, "t": None, "source": "not_ready"}
         if section == "readouts" and not template:      # talk-only readout
             steps = ([("t", None)] if d.get("trigger") == "get" else []) + [("r", None)]
             resp = (await self._transact(steps))[-1]

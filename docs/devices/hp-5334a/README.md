@@ -2,7 +2,7 @@
 
 100 MHz universal counter. GPIB address **3** on the bench.
 
-- **Type:** `hp.5334a` `1.0.0` ([1.0.0.yaml](../../../devices/types/hp.5334a/1.0.0.yaml))
+- **Type:** `hp.5334a` `1.0.2` ([1.0.2.yaml](../../../devices/types/hp.5334a/1.0.2.yaml))
 - **Identity (`ID`):** `HP5334A`
 
 ## Sources
@@ -18,8 +18,10 @@
 - **Termination:** LF (`\n`) and EOI.
 - **Error query:** `TE` (Transmit Error) returns `0.0` when there is no error.
 - **Settings:** Write-only pre-SCPI mnemonics (Table 3-12); `restore: true` remembers and reapplies settings made through the server.
-- **Readings:** Talking the counter directly (`read: true`) returns a prefixed numeric string such as `V            +0E+00` (function prefix + value).
+- **Readings:** Talking the counter directly (`read: true`) returns a prefixed numeric string such as `V            +0E+00` (function prefix + value). When no input signal triggers a gate, a plain GPIB read blocks until timeout (`EABO`). `1.0.2` adds `ready_bit: 1` (status byte bit 0 = Data Ready, Table 3-11) so the server serial-polls first and skips the read whenever no measurement is ready.
 
 ## Bench status
 
+- `1.0.2`: adds `ready_bit: 1` and `poll: 2s` on `reading` so polling stays non-blocking when no signal is present.
+- `1.0.1`: removed `poll: 2s` and lowered timeout to `3s` to avoid stalling on untriggered reads.
 - `1.0.0`: `ID` (`HP5334A`), `TE` (`0.0`), `poll 3` (`1`), and `read 3` (`V            +0E+00`) verified on address `3`.

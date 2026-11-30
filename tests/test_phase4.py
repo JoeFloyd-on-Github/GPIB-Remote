@@ -369,7 +369,7 @@ class Phase4Types(unittest.TestCase):
                      ("tektronix.tds684b", "1.0.0"), ("tektronix.tds684b", "1.0.1"), ("tektronix.tds684b", "1.1.0"),
                      ("tektronix.tds684b", "1.1.1"), ("tektronix.tds684b", "1.1.2"), ("tektronix.tds684b", "1.1.3"),
                      ("tektronix.tds684b", "1.1.4"), ("tektronix.tds754c", "1.0.0"), ("tektronix.tds754c", "1.0.1"),
-                     ("hp.5334a", "1.0.0"), ("hp.5334a", "1.0.1")):
+                     ("hp.5334a", "1.0.0"), ("hp.5334a", "1.0.1"), ("hp.5334a", "1.0.2")):
             self.assertEqual(validate(self.raw(t, v)), [], t)
 
     def bad(self, raw, msg):
@@ -607,6 +607,70 @@ class ScopeDisplayTest(unittest.TestCase):
                 self.assertEqual(
                     a.request("dev.set", instance="s754", key="record_length", value="50000")["value"],
                     "50000")
+            finally:
+                a.close()
+                stack.stop()
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+class ReadyBitTest(unittest.TestCase):
+    """readouts.*.ready_bit: serial-poll readiness check before reading."""
+
+    def raw(self, t, v):
+        return yaml.safe_load(_read(os.path.join(BUILTIN, t, v + ".yaml")))
+
+    def test_ready_bit_validation(self):
+        for bad_val in (0, -1, 256, True, "1"):
+            raw = self.raw("hp.5334a", "1.0.2")
+            raw["readouts"]["reading"]["ready_bit"] = bad_val
+            errs = validate(raw)
+            self.assertTrue([x for x in errs if "ready_bit" in x], (bad_val, errs))
+        # ready_bit on a decoded readout is rejected
+        raw = self.raw("hp.6632a", "1.4.0")
+        raw["readouts"]["cv"]["ready_bit"] = 1
+        errs = validate(raw)
+        self.assertTrue([x for x in errs if "ready_bit" in x], errs)
+
+    def test_ready_bit_runtime(self):
+        tmp = tempfile.mkdtemp(prefix="gpibremote-test-")
+        try:
+            stack = Stack(os.path.join(tmp, "data"))
+            a = stack.client("alice")
+            try:
+                stack.bus.backend.instruments[3] = TypeSimInstrument(stack.registry.get_type("hp.5334a"))
+                a.request("instances.create", instance={
+                    "id": "cnt", "type": "hp.5334a@1.0.2", "address": {"pad": 3}})
+                sim = stack.sim(3)
+                # Simulator initializes ready_bit in status_byte
+                self.assertEqual(sim.status_byte & 1, 1)
+
+                # When ready bit is clear before any reading: skip read, stay online, return None/not_ready
+                sim.status_byte = 0
+                sim.sim_readouts["reading"] = {"value": 12345.0}
+                res = a.request("dev.get", instance="cnt", key="reading")
+                self.assertIsNone(res["value"])
+                self.assertEqual(res["source"], "not_ready")
+                self.assertTrue(stack.manager.runtimes["cnt"].online)
+
+                # When ready bit is set: reads fresh value
+                sim.status_byte = 1
+                res = a.request("dev.get", instance="cnt", key="reading")
+                self.assertAlmostEqual(res["value"], 12345.0)
+                self.assertEqual(res["source"], "read")
+
+                # When ready bit clears again: returns cached reading without reading new value
+                sim.status_byte = 0
+                sim.sim_readouts["reading"] = {"value": 99999.0}
+                res = a.request("dev.get", instance="cnt", key="reading")
+                self.assertAlmostEqual(res["value"], 12345.0)
+                self.assertEqual(res["source"], "read")
+
+                # When ready bit sets again: picks up the new reading
+                sim.status_byte = 1
+                res = a.request("dev.get", instance="cnt", key="reading")
+                self.assertAlmostEqual(res["value"], 99999.0)
+                self.assertEqual(res["source"], "read")
             finally:
                 a.close()
                 stack.stop()

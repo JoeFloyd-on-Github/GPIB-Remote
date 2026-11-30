@@ -1498,6 +1498,12 @@ def validate(raw):
                     _check_template(e, p + ".query", d["query"], allowed)
                 if "clear_srq" in d and not isinstance(d["clear_srq"], bool):
                     e.append("%s.clear_srq: true or false" % p)
+                if "ready_bit" in d:
+                    rb = d["ready_bit"]
+                    if isinstance(rb, bool) or not isinstance(rb, int) or not (1 <= rb <= 255):
+                        e.append("%s.ready_bit: an integer bitmask 1..255" % p)
+                    elif not d.get("query") and not d.get("read"):
+                        e.append("%s.ready_bit: needs 'query' or 'read: true'" % p)
                 _check_conds(e, p, d, raw, per)
                 if "block" in d:
                     if d["block"] not in DeviceType.BLOCK_FORMATS:
