@@ -377,10 +377,12 @@ export class AnalyzerDisplay {
 
   drawCircular(ctx, smith) {
     const { g, col, W, H, ch, data, n, p } = ctx;
-    const v = data.values;
+    // An analyzer whose Smith chart trace is normalized impedance z (display.smith_data: impedance,
+    // the 3589A) is drawn as gamma = (z - 1) / (z + 1), like any other.
+    const v = smith && this.d.smith_data === "impedance" ? zToGamma(data) : data.values;
     const size = Math.min(W - 20, H - 20), R0 = size / 2, cx = W / 2, cy = H / 2;
     // full scale: the value at the outer circle (the analyzer's scale in these formats), or with
-    // auto scale the largest point; a Smith chart is never drawn smaller than its unit circle
+    // auto scale the largest point (a small reflection fills the chart, as on the 3589A)
     // (an analyzer whose Smith chart has no scale gives display.smith_scale: 1)
     let fs = smith && this.d.smith_scale ? this.d.smith_scale : Number(this.val(this.d.circle_scale || this.d.scale, ch));
     if (this.fit || !(fs > 0)) fs = this.autoScale(ch, "circle " + ctx.fmt, data, fitCircle(v, n, smith)).fs;
@@ -631,12 +633,24 @@ function fitRect(vals) {
   return { per, ref, pos, lo: bot, hi: bot + 10 * per, vlo, vhi, size: per };
 }
 
-// A circular scale (the value at the outer circle) holding every point; never under 1 for Smith.
+// gamma = (z - 1) / (z + 1) for a trace of normalized impedance pairs (kept with the sweep).
+function zToGamma(data) {
+  if (data.gamma) return data.gamma;
+  const z = data.values, out = new Array(z.length);
+  for (let i = 0; i + 1 < z.length; i += 2) {
+    const a = z[i], b = z[i + 1], d = (a + 1) ** 2 + b ** 2;     // (a + jb - 1) / (a + jb + 1)
+    out[i] = (a * a + b * b - 1) / d;
+    out[i + 1] = (2 * b) / d;
+  }
+  data.gamma = out;
+  return out;
+}
+
+// A circular scale (the value at the outer circle) holding every point.
 function fitCircle(v, n, smith) {
   let m = 0;
   for (let i = 0; i < n; i++) { const a = Math.hypot(v[2 * i], v[2 * i + 1]); if (isFinite(a)) m = Math.max(m, a); }
-  let fs = m > 0 ? niceCeil(m * 1.02) : 1;
-  if (smith) fs = Math.max(1, fs);
+  const fs = m > 0 ? niceCeil(m * 1.02) : 1;
   return { fs, lo: -fs, hi: fs, vlo: -m, vhi: m, size: fs };
 }
 

@@ -1,6 +1,7 @@
 # HP 3589A spectrum/network analyzer (10 Hz - 150 MHz)
 
-Type `hp.3589a` 1.0.1 (1.0.0 drew the Smith chart at the polar scale), written from the HP-IB Programmer's Reference and checked read-only on the
+Type `hp.3589a` 1.0.2 (1.0.0 and 1.0.1 drew the Smith chart wrongly; see "Polar and Smith
+scale" below), written from the HP-IB Programmer's Reference and checked read-only on the
 bench unit (2026-11-29). Bench unit at GPIB address 30 (instance `sa3589`), firmware A.00.02.
 
 ## Sources
@@ -81,7 +82,7 @@ Status bits (chapter 5):
   protection relays again.
 - Questionable Frequency: 0 span uncalibrated, 1 LO unlocked, 2 reference unlocked.
 
-## What type 1.0.0 does with it
+## What the type does with it
 
 - Waits for `*OPC?` after the sweep, input and source settings.
 - Reads the displayed trace in binary: `FORM REAL,32;:CALC<n>:DATA?;:FORM ASC,3`, putting the
@@ -89,7 +90,8 @@ Status bits (chapter 5):
 - The web display uses four format features added for this analyzer (device-type-format.md,
   section 15): `points: 401`, global start and stop shared by both traces,
   `smith: {graticule: [SCH]}` and `ref_position_per_division: 10`. In polar and Smith chart it
-  takes the outer circle's value from the reference level (`circle_scale: ref_level`).
+  takes the outer circle's value from the reference level (`circle_scale: ref_level`), and
+  1.0.2 converts the Smith chart's impedance data to gamma (`smith_data: impedance`).
 - `safe_off` turns the source off.
 
 ## Bench results (2026-11-29, raw queries, nothing set)
@@ -128,9 +130,15 @@ Status bits (chapter 5):
 
 - **Polar and Smith scale:** in polar format with the Smith graticule, trace A read PDIV 0.001
   and reference level 0.004 (4 divisions of 0.001: the reference level is the polar chart's
-  outer circle), with the data at |gamma| 0.99-1.01. The Smith chart has no scale (the manual:
-  the graticule has no divisions), so type 1.0.1 draws it as the unit chart (`smith_scale: 1`);
-  1.0.0 took the reference level and put the unit circle 250 times outside the chart.
+  outer circle).
+- **With the Smith graticule the data is impedance, not gamma:** `CALC<n>:DATA?` and the marker
+  give normalized impedance z = (1 + gamma) / (1 - gamma). The bench values near 1 + j0 were z
+  for a gamma near 0, not |gamma| near 1. The analyzer plots gamma, and the outer circle is still
+  the reference level: with RLEV 0.02 its screen shows "20 mUnit" and the trace as a small burst
+  in the middle, with the marker reading 995.7 mU 0.1 deg (z). Type 1.0.2 says so
+  (`smith_data: impedance`), and the web display converts z to gamma and uses the reference level
+  as the outer circle. 1.0.0 drew z as gamma at the polar scale; 1.0.1 drew it on the unit chart
+  (`smith_scale: 1`), where the trace was a dot at the centre.
 
 ## Still to check on the bench
 

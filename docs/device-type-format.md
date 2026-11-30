@@ -806,6 +806,7 @@ display:
                            # polar (default: scale)
   smith: {graticule: [SCH]}        # optional: polar format is drawn as a Smith chart while this holds
   smith_scale: 1                   # optional: a Smith chart's fixed outer circle (instead of the scale)
+  smith_data: impedance            # optional: the Smith chart trace is normalized impedance, not gamma
   ref_position_per_division: 10    # optional: ref_position units per division (10: percent)
 ```
 
@@ -822,6 +823,10 @@ display:
 - **`smith_scale`:** for an analyzer whose Smith chart has no scale setting (the 3589A draws the
   unit chart whatever its reference level): the Smith chart's outer circle, normally 1. Polar
   charts still take `circle_scale`.
+- **`smith_data`:** `gamma` (the default: the trace is the reflection coefficient, real and
+  imaginary) or `impedance`: in a Smith chart the formatted trace is normalized impedance
+  z = (1 + gamma) / (1 - gamma), as on the 3589A, and the display draws (z - 1) / (z + 1). The table
+  and CSV keep the analyzer's own values.
 - **`ref_position_per_division`:** the reference position is divided by it to give graticule
   divisions (of 10). 1 by default (the 8714ES counts divisions); 10 for a position in percent.
 
@@ -835,6 +840,7 @@ display:
 | `display.smith.<control>: 'x' is not an option` | |
 | `display.ref_position_per_division: a positive number ...` | |
 | `display.smith_scale: a positive number ...` | |
+| `display.smith_data: gamma ... or impedance ...` | |
 
 ## 16. Roles (for test scripts)
 

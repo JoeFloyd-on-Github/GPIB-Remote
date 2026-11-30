@@ -1035,7 +1035,10 @@ def _check_display(e, raw):
                 "marker_value": readouts, "marker_resistance": readouts, "marker_reactance": readouts,
                 "marker_magnitude": readouts, "marker_phase": readouts, "circle_scale": controls}
     optional.setdefault("complex", readouts)
-    extra = {"kind", "formatted_complex", "smith", "ref_position_per_division", "points", "smith_scale"}
+    extra = {"kind", "formatted_complex", "smith", "ref_position_per_division", "points", "smith_scale",
+             "smith_data"}
+    if disp.get("smith_data", "gamma") not in ("gamma", "impedance"):
+        e.append("display.smith_data: gamma (reflection coefficient, the default) or impedance (normalized z)")
     ss = disp.get("smith_scale")
     if ss is not None and (isinstance(ss, bool) or not isinstance(ss, (int, float)) or ss <= 0):
         e.append("display.smith_scale: a positive number (the Smith chart's outer circle, 1 for the unit chart)")
