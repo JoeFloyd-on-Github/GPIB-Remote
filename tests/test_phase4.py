@@ -446,6 +446,34 @@ class Phase4Types(unittest.TestCase):
         r["display"]["kind"] = "oscilloscope"
         self.bad(r, "display.kind")
 
+    def test_display_fixed_points_smith_and_global_sweep(self):
+        """The 3589A: 401 points always, Smith as polar + graticule, RPOS in percent, one sweep."""
+        raw = self.raw("hp.3589a", "1.0.0")
+        self.assertEqual(validate(raw), [])
+        self.assertFalse(raw["controls"]["start"].get("per_channel"))   # global settings are allowed
+        for change, msg in (
+                (lambda d: d.update(points=1), "display.points: a control, or a whole number"),
+                (lambda d: d.update(points="nope"), "display.points: 'nope' is not one of"),
+                (lambda d: d.update(ref_position_per_division=0), "ref_position_per_division: a positive number"),
+                (lambda d: d.update(smith={"nope": ["SCH"]}), "display.smith: 'nope' is not one of"),
+                (lambda d: d.update(smith={"graticule": ["XYZ"]}), "display.smith.graticule: 'XYZ' is not an option"),
+                (lambda d: d.update(smith=[]), "display.smith: {control: [values]}"),
+                (lambda d: d.update(circle_scale="nope"), "display.circle_scale: 'nope' is not one of"),
+                (lambda d: d.update(formatted="noise_bandwidth"), "'noise_bandwidth' must be per_channel")):
+            r = copy.deepcopy(raw)
+            change(r["display"])
+            with self.subTest(msg):
+                self.bad(r, msg)
+
+    def test_sim_fixed_sweep(self):
+        """sim.readouts.X.sweep: a number of points instead of a control."""
+        from gpibremote.backends.sim import TypeSimInstrument
+        from gpibremote.devicetypes import DeviceType
+        inst = TypeSimInstrument(DeviceType(_read(os.path.join(BUILTIN, "hp.3589a", "1.0.0.yaml")), builtin=True))
+        self.assertEqual(len(inst._readout("trace", "CH1", binary=False).split(",")), 401)
+        inst.state[("format", "CH1")] = "POL"
+        self.assertEqual(len(inst._readout("trace", "CH1", binary=False).split(",")), 802)
+
 
 class BlockRead(unittest.TestCase):
     """Binary definite-length blocks read through reads that stop at every EOS byte."""

@@ -777,7 +777,7 @@ and not checked.
 ### `display`
 
 A graphical display for the web client. The only kind so far is a network analyzer (the HP
-8714ES):
+8714ES, HP 3589A):
 
 ```yaml
 display:
@@ -802,12 +802,34 @@ display:
   marker_reactance: marker_reactance
   marker_magnitude: marker_magnitude     # optional: marker in polar format
   marker_phase: marker_phase
+  circle_scale: ref_level  # optional: the setting that is the outer circle's value in Smith and
+                           # polar (default: scale)
+  smith: {graticule: [SCH]}        # optional: polar format is drawn as a Smith chart while this holds
+  ref_position_per_division: 10    # optional: ref_position units per division (10: percent)
 ```
 
 - **Required:** `formatted`, `start`, `stop`, `points` and `format`, plus `complex` unless
   `formatted_complex: true`.
-- **References:** every name refers to one of the type's own controls or readouts. In a type
-  with channels each one must be per channel, and the traces need `parse: list`.
+- **References:** every name refers to one of the type's own controls or readouts, and the traces
+  need `parse: list`. In a type with channels the traces must be per channel; a setting may be
+  global when the instrument has one for every trace (the 3589A's single sweep: `start`, `stop`).
+- **`points`:** a control, or a whole number for an instrument whose sweep always has that many
+  points (`points: 401`; 2 or more).
+- **`smith`:** `{control: [values]}`, for an analyzer that draws a Smith chart as its polar format
+  with a Smith graticule (the 3589A: `CALC:FORM POL` with `DISP:GRAT:TYPE SCH`). Values must be
+  options of an enum control.
+- **`ref_position_per_division`:** the reference position is divided by it to give graticule
+  divisions (of 10). 1 by default (the 8714ES counts divisions); 10 for a position in percent.
+
+| Validator message | Meaning |
+|---|---|
+| `display.<key>: required` | One of the required keys is missing. |
+| `display.<key>: 'x' is not one of the type's controls` (or `readouts`) | A name that isn't defined. |
+| `display.formatted: 'x' must be per_channel` | A trace in a type with channels must be per channel. |
+| `display.points: a control, or a whole number of points of 2 or more` | |
+| `display.smith: {control: [values]} ...` | `smith` isn't a mapping of controls to lists. |
+| `display.smith.<control>: 'x' is not an option` | |
+| `display.ref_position_per_division: a positive number ...` | |
 
 ## 16. Roles (for test scripts)
 
@@ -885,7 +907,7 @@ sim:
 | `readouts.<name>.follows` | Answer the value of this control (same channel). |
 | `readouts.<name>.when` | With `follows`: answer 0 while this global bool control is off. With `value_on`: answer `value_on` while it is on and `value` while it is off. |
 | `readouts.<name>.add` | The answer to the readout's `add` query (default 0). |
-| `readouts.<name>.sweep` | A trace: one value per point of this control (a peak shape with noise). With `block` on the readout, it is sent as a binary block. |
+| `readouts.<name>.sweep` | A trace: one value per point of this control, or this many points (`sweep: 401`); a peak shape with noise. With `block` on the readout, it is sent as a binary block. |
 | `readouts.<name>.complex` | With `sweep`: real, imaginary pairs (a spiral). |
 | `readouts.<name>.complex_when` | With `sweep`: pairs only while `{control: [values]}` holds. |
 | `readouts.<name>.helper` | A helper function builds the answer from the simulated settings (section 20), e.g. the status bytes for the current setup. |

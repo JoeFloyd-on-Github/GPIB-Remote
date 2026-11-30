@@ -162,7 +162,8 @@ class TypeSimInstrument:
                 self.problems.append("sim.readouts.%s: %s" % (name, exc))
                 return ""
         if "sweep" in spec:    # a trace: one value (or a real, imaginary pair) per point
-            n = max(2, int(self.state.get((spec["sweep"], ch), 0) or 201))
+            pts = spec["sweep"]     # the control giving the points, or a fixed number of points
+            n = max(2, int(pts if isinstance(pts, int) else self.state.get((pts, ch), 0) or 201))
             fmt = spec.get("complex_when")      # {control: [values]}: pairs while it has one of them
             cplx = spec.get("complex") or bool(fmt) and any(
                 str(self.state.get((c, ch), self.state.get((c, None)))).upper() in {str(v).upper() for v in vals}

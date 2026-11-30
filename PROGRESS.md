@@ -14,12 +14,12 @@ bench result.
 | Area | State |
 |---|---|
 | Server on the Pi | Running as a systemd service: TCP 9000 (JSON Lines), HTTP and WebSocket 8080. Board 0 is the real bus; board 9 is a simulated board. |
-| Device types | 9 types, 23 versions, all YAML; `hp.3455a` 1.1.0 also has a helper module. 3 are verified (E3631A, generic SCPI, raw); the rest are partly tried on the bench (see below). |
+| Device types | 10 types, 24 versions, all YAML; `hp.3455a` 1.1.0 also has a helper module. 3 are verified (E3631A, generic SCPI, raw); the rest are partly tried on the bench (see below). |
 | CLI `gpibctl` | Everything the server offers, plus menu mode, an interactive shell and `docs`. Standard library only, downloadable from the web client. |
 | Web client | Instrument pages, live charts, analyzer traces (rectangular, Smith, polar), locks, instance editor, type browser, YAML editor, new-type wizard (with a Helpers step), raw console, Docs. |
 | Helpers | Types may come with a Python helper module for what the YAML can't express (encode, parse, fields, sim slots), run in a MicroPython seccomp sandbox on the Pi. Built on the Pi by `deploy/build-helper-runtime.sh` (2026-11-28); the helper tests pass there in the sandbox, and in CPython mode on Windows. |
-| Testing | 106 unit tests against the simulator (the sandbox tests run where the runtime is built, as on the Pi; 2 others only where it isn't). The simulator test of a type or draft (`types.test`), simulated instruments on board 9, and the read-only Check of a real instrument (`dev.check`). CI builds and installs the Pi installer. |
-| Documentation | Guides for adding a device, the type format, and simulation and testing (in the web client and `gpibctl docs`); device notes and manuals for 5 instruments. |
+| Testing | 108 unit tests against the simulator (the sandbox tests run where the runtime is built, as on the Pi; 2 others only where it isn't). The simulator test of a type or draft (`types.test`), simulated instruments on board 9, and the read-only Check of a real instrument (`dev.check`). CI builds and installs the Pi installer. |
+| Documentation | Guides for adding a device, the type format, and simulation and testing (in the web client and `gpibctl docs`); device notes and manuals for 6 instruments. |
 | Test scripts | `cli/gpibctl/api.py` with supply, meter and thermometer roles; `scripts/nickel_plating.py` (simulator only so far). |
 
 ## Instruments
@@ -33,6 +33,7 @@ All on GPIB board 0 of the Pi.
 | 8 | Agilent E3631A supply | `e3631a` | `agilent.e3631a` 1.1.0 | yes | Settings, output, tracking (phases 1 to 3) | none yet (see open items) |
 | 16 | HP 8714ES network analyzer | `vna` | `hp.8714es` 1.3.0 | no | Every query (firmware E.06.02); binary traces, *OPC? waits, single sweep | [hp-8714es](docs/devices/hp-8714es/README.md) |
 | 17 | HP 3456A DVM | `dmm17` | `hp.3456a` 1.0.0 | no | Registers, triggered readings | [hp-3456a](docs/devices/hp-3456a/README.md) |
+| 30 | HP 3589A spectrum/network analyzer | none yet | `hp.3589a` 1.0.0 | no | Every query of the type (raw, read-only); binary traces; this unit reports its LO unlocked (error -240 every ~2.5 s) | [hp-3589a](docs/devices/hp-3589a/README.md) |
 | 23 | HP 3457A DMM | `dmm3457` | `hp.3457a` 1.3.1 | no | DC volts and ohms (7.5 digits, NPLC 100); AC not yet | [hp-3457a](docs/devices/hp-3457a/README.md) |
 
 The E3631A was at address 5 in the first sessions; the 6632A has that address now. Check with
@@ -41,7 +42,6 @@ The E3631A was at address 5 in the first sessions; the 6632A has that address no
 **Still to be written** (from the bench list in PLAN.md 4.4):
 - HP 5334B counter;
 - HP 8713B and 8714ET network analyzers;
-- HP 3589A spectrum/network analyzer;
 - Tektronix TDS684B and TDS754C oscilloscopes;
 - HP 8591C spectrum analyzer.
 
@@ -67,6 +67,7 @@ Until then, `generic.scpi` or `generic.raw` gives raw access.
 | 2026-11-28 | `f046ca3`..`58f9a91` | 3457A 1.2.0 to 1.3.1: HIRES digit, overload, NPLC list, uncertainty from the specifications, read-backs, 30 s timeout; DC volts and ohms on the bench. |
 | 2026-11-28 | `834ce57` | Guides for adding a device; simulator test of types; simulated instruments on board 9; read-only Check; web Docs and the new-type wizard; `gpibctl docs`. |
 | 2026-11-28 | `779632e`, `1502bfe` | Device helpers ([design](docs/design-device-helpers.md)): helper modules with types, the MicroPython seccomp sandbox (built on the Pi; runner fix: no stdout flush, which is fsync in MicroPython), wizard Helpers step, editor and CLI support, `hp.3455a` 1.1.0. Instrument cards' controls no longer overflow narrow cards. |
+| 2026-11-29 | (uncommitted) | `hp.3589a` 1.0.0 from the HP-IB Programmer's Reference (Opweb scan, read by OCR). Analyzer display: a fixed number of points (`points: 401`), global sweep settings shared by every trace, Smith chart as polar format plus graticule (`smith`), reference position in percent (`ref_position_per_division`), `circle_scale`; simulator `sweep: <points>`. |
 
 **Phases of PLAN.md:**
 - 0 to 3: done.

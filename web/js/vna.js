@@ -16,6 +16,7 @@ const FORMATS = {
   MLOG: { label: "Log mag", unit: "dB" },
   MLIN: { label: "Lin mag", unit: "" },
   PHAS: { label: "Phase", unit: "°" },
+  UPH: { label: "Unwrapped phase", unit: "°" },
   GDEL: { label: "Delay", unit: "s" },
   SWR: { label: "SWR", unit: "" },
   REAL: { label: "Real", unit: "" },
@@ -91,13 +92,25 @@ export class AnalyzerDisplay {
   }
 
   // -- state helpers ----------------------------------------------------------------------------
-  key(name, ch) { return ch ? ch + "." + name : name; }
+  // An item's key: per channel, or global (one sweep shared by every trace, as on the 3589A)
+  key(name, ch) {
+    const m = this.view.model, d = (m.controls || {})[name] || (m.readouts || {})[name];
+    return ch && (!d || d.per_channel) ? ch + "." + name : name;
+  }
   val(name, ch) {
+    if (typeof name === "number") return name;    // a fixed value (display.points: 401)
     if (!name) return null;
     const e = this.view.state[this.key(name, ch)];
     return e ? e.value : null;
   }
-  fmt(ch) { return String(this.val(this.d.format, ch) || "MLOG").toUpperCase(); }
+  // The plot: the format's name, except that a polar format is a Smith chart while display.smith
+  // holds (an analyzer that draws Smith as a polar format with a Smith graticule).
+  fmt(ch) {
+    const f = String(this.val(this.d.format, ch) || "MLOG").toUpperCase();
+    if (f === "POL" && this.d.smith && Object.entries(this.d.smith).some(([c, vals]) =>
+      vals.map((x) => String(x).toUpperCase()).includes(String(this.val(c, ch)).toUpperCase()))) return "SMIT";
+    return f;
+  }
   isComplex(ch) { return !!(FORMATS[this.fmt(ch)] || {}).complex; }
   // Whether a formatted trace holds real, imaginary pairs: on analyzers whose formatted trace is
   // the complex data in Smith and polar formats (display.formatted_complex), two values per point.
@@ -124,7 +137,8 @@ export class AnalyzerDisplay {
       }
     }
     // a setting that changes what is drawn (format, scale, channel on/off ...)
-    const names = Object.entries(this.d).filter(([k]) => k !== "kind").map(([, v]) => v);
+    const names = Object.entries(this.d).filter(([k]) => k !== "kind").map(([, v]) => v)
+      .concat(Object.keys(this.d.smith || {})).filter((v) => typeof v === "string");
     if (names.some((n) => key === n || key.endsWith("." + n))) {
       if (this.d.enabled && key.endsWith("." + this.d.enabled)) this.build();
       this.redraw();
@@ -155,7 +169,8 @@ export class AnalyzerDisplay {
   async readSettings() {
     this.settingsAt = Date.now();
     const names = [this.d.format, this.d.points, this.d.start, this.d.stop, this.d.scale, this.d.ref_level,
-      this.d.ref_position].filter(Boolean);
+      this.d.ref_position, this.d.circle_scale, ...Object.keys(this.d.smith || {})]
+      .filter((n) => typeof n === "string" && n);
     for (const ch of this.channels) {
       if (!this.enabled(ch) || this.dead) continue;
       for (const name of names) {
@@ -295,6 +310,7 @@ export class AnalyzerDisplay {
     const { g, col, W, H, ch, F, data, n, p } = ctx;
     const vals = data.values;
     let per = this.val(this.d.scale, ctx.ch), ref = this.val(this.d.ref_level, ch), pos = this.val(this.d.ref_position, ch);
+    if (pos != null && this.d.ref_position_per_division) pos /= this.d.ref_position_per_division;   // e.g. percent
     if (this.fit || !(per > 0) || ref == null) {   // auto scale, or no scale known: fit the data
       ({ per, ref, pos } = this.autoScale(ch, "rect " + ctx.fmt, data, fitRect(vals)));
     }
@@ -363,7 +379,7 @@ export class AnalyzerDisplay {
     const size = Math.min(W - 20, H - 20), R0 = size / 2, cx = W / 2, cy = H / 2;
     // full scale: the value at the outer circle (the analyzer's scale in these formats), or with
     // auto scale the largest point; a Smith chart is never drawn smaller than its unit circle
-    let fs = Number(this.val(this.d.scale, ch));
+    let fs = Number(this.val(this.d.circle_scale || this.d.scale, ch));
     if (this.fit || !(fs > 0)) fs = this.autoScale(ch, "circle " + ctx.fmt, data, fitCircle(v, n, smith)).fs;
     const r0 = R0 / fs;                           // radius of |gamma| = 1
     const X = (re) => cx + re * r0, Y = (im) => cy - im * r0;

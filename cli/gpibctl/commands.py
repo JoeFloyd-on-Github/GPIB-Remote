@@ -615,9 +615,13 @@ def _trace_lines(ctx, iid, m, key, values):
     pairs = name == disp.get("complex")
     if disp.get("kind") == "network_analyzer" and name in (disp.get("formatted"), disp.get("complex")):
         dev = ctx.dev(iid)
-        k = (lambda n: "%s.%s" % (ch, n) if ch else n)
+        def k(n):   # per channel, or global (a sweep shared by every trace)
+            d = (m.get("controls") or {}).get(n) or (m.get("readouts") or {}).get(n) or {}
+            return "%s.%s" % (ch, n) if ch and d.get("per_channel") else n
 
         def setting(name):   # the server's cached value, or read it when it has none yet
+            if isinstance(disp[name], (int, float)):     # a fixed value (display.points: 401)
+                return disp[name]
             v = dev.get_entry(k(disp[name]), fresh=False)["value"]
             return dev.get_entry(k(disp[name]))["value"] if v is None else v
         try:
