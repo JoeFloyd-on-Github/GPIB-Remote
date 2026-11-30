@@ -1,0 +1,259 @@
+schema: 1
+type: hp.5334a
+version: '1.0.0'
+title: HP 5334A Universal Counter
+manufacturer: Hewlett-Packard
+model: 5334A
+verified: false         # 1.0.0 from Table 3-12 of the Operating & Programming Manual and initial probes on addr 3
+description: >
+  100 MHz universal counter (frequency, period, time interval, ratio, totalize, pulse width,
+  rise/fall time, DVM, peak voltage, and trigger levels). Settings are write-only on the 5334A
+  and show as "assumed" (remembered and reapplied when the counter returns). Readings are taken
+  directly from the counter's output string. Note: the 5334A does not appear in `gpibctl listeners`
+  (FindLstn), but responds normally when addressed directly.
+references:
+  - HP 5334A/B Universal Counter Operating and Programming Manual, 05334-90029 / 05334-90047, Table 3-12 (docs/devices/hp-5334a/manuals)
+notes: >
+  1.0.0: first version from Table 3-12 and initial probes on address 3 (ID -> HP5334A, TE -> 0.0,
+  read -> "V            +0E+00").
+
+connection:
+  eos: "\n"
+  write_termination: "\n"
+  timeout: 15s
+
+identify:
+  probe: 'ID'
+  match: '^HP5334A'
+
+errors:
+  query: 'TE'
+  none: '^\s*0(?:\.0+)?\s*$'
+  check_after_set: true
+
+restore: true
+
+controls:
+  function:
+    kind: enum
+    label: Function
+    set: '{value}'
+    options:
+      FREQ_A:        {label: 'Frequency A', token: 'FN1'}
+      FREQ_B:        {label: 'Frequency B', token: 'FN2'}
+      FREQ_C:        {label: 'Frequency C (Opt 030)', token: 'FN3'}
+      PERIOD_A:      {label: 'Period A', token: 'FN4'}
+      TI_AB:         {label: 'Time interval A to B', token: 'FN5'}
+      TI_AB_DELAY:   {label: 'Time interval A to B (delay)', token: 'FN6'}
+      RATIO_AB:      {label: 'Ratio A / B', token: 'FN7'}
+      TOT_STOP_A:    {label: 'Totalize stop A', token: 'FN8'}
+      TOT_START_A:   {label: 'Totalize start A', token: 'FN9'}
+      PULSE_WIDTH_A: {label: 'Pulse width A', token: 'FN10'}
+      RISE_FALL_A:   {label: 'Rise / fall time A', token: 'FN11'}
+      DVM:           {label: 'DVM voltage (Opt 020)', token: 'FN12'}
+      READ_TRIG:     {label: 'Read A & B trigger levels', token: 'FN13'}
+      PEAKS_A:       {label: 'Read A +/- peaks', token: 'FN14'}
+      PEAKS_B:       {label: 'Read B +/- peaks', token: 'FN15'}
+
+  # Gate & timing
+  gate_time:
+    kind: number
+    label: Gate time / delay
+    unit: s
+    min: 0.001
+    max: 99.999
+    format: '%.3f'
+    set: 'GA{value}'
+  single_cycle:
+    kind: bool
+    label: Single gate cycle
+    set: 'GS{value}'
+    values: {'on': '1', 'off': '0'}
+  avg_100:
+    kind: bool
+    label: 100-gate average
+    set: 'GV{value}'
+    values: {'on': '1', 'off': '0'}
+  start_arm:
+    kind: enum
+    label: External start arm
+    set: 'XA{value}'
+    options:
+      POS: {label: 'Positive slope', token: '1'}
+      'OFF': {label: 'Off', token: '2'}
+      NEG: {label: 'Negative slope', token: '3'}
+  stop_arm:
+    kind: enum
+    label: External stop arm
+    set: 'XO{value}'
+    options:
+      POS: {label: 'Positive slope', token: '1'}
+      'OFF': {label: 'Off', token: '2'}
+      NEG: {label: 'Negative slope', token: '3'}
+
+  # Input conditioning (shared)
+  auto_trig:
+    kind: bool
+    label: Auto trigger
+    set: 'AU{value}'
+    values: {'on': '1', 'off': '0'}
+  common_a:
+    kind: bool
+    label: Common A inputs
+    set: 'CO{value}'
+    values: {'on': '1', 'off': '0'}
+  filter_a:
+    kind: bool
+    label: 100 kHz filter A
+    set: 'FI{value}'
+    values: {'on': '1', 'off': '0'}
+  sens_mode:
+    kind: bool
+    label: Sensitivity mode
+    set: 'SE{value}'
+    values: {'on': '1', 'off': '0'}
+  remote_trig:
+    kind: bool
+    label: Remote trigger DACs
+    set: 'TR{value}'
+    values: {'on': '1', 'off': '0'}
+
+  # Input A
+  a_coupling:
+    kind: enum
+    label: Input A coupling
+    set: 'AA{value}'
+    options:
+      DC: {label: 'DC', token: '0'}
+      AC: {label: 'AC', token: '1'}
+  a_slope:
+    kind: enum
+    label: Input A slope
+    set: 'AS{value}'
+    options:
+      POS: {label: 'Positive', token: '0'}
+      NEG: {label: 'Negative', token: '1'}
+  a_atten:
+    kind: enum
+    label: Input A attenuation
+    set: 'AX{value}'
+    options:
+      X1:  {label: 'x1', token: '0'}
+      X10: {label: 'x10', token: '1'}
+  a_impedance:
+    kind: enum
+    label: Input A impedance
+    set: 'AZ{value}'
+    options:
+      MEG: {label: '1 MOhm', token: '0'}
+      FIF: {label: '50 Ohm', token: '1'}
+  a_trig_level:
+    kind: number
+    label: Input A trigger level
+    unit: V
+    min: -51
+    max: 51
+    format: '%.2f'
+    set: 'AT{value}'
+
+  # Input B
+  b_coupling:
+    kind: enum
+    label: Input B coupling
+    set: 'BA{value}'
+    options:
+      DC: {label: 'DC', token: '0'}
+      AC: {label: 'AC', token: '1'}
+  b_slope:
+    kind: enum
+    label: Input B slope
+    set: 'BS{value}'
+    options:
+      POS: {label: 'Positive', token: '0'}
+      NEG: {label: 'Negative', token: '1'}
+  b_atten:
+    kind: enum
+    label: Input B attenuation
+    set: 'BX{value}'
+    options:
+      X1:  {label: 'x1', token: '0'}
+      X10: {label: 'x10', token: '1'}
+  b_impedance:
+    kind: enum
+    label: Input B impedance
+    set: 'BZ{value}'
+    options:
+      MEG: {label: '1 MOhm', token: '0'}
+      FIF: {label: '50 Ohm', token: '1'}
+  b_trig_level:
+    kind: number
+    label: Input B trigger level
+    unit: V
+    min: -51
+    max: 51
+    format: '%.2f'
+    set: 'BT{value}'
+
+  # Math
+  math_disable:
+    kind: bool
+    label: Math disable
+    set: 'MD{value}'
+    values: {'on': '1', 'off': '0'}
+  math_offset:
+    kind: number
+    label: Math offset
+    min: -9.999999e+9
+    max: 9.999999e+9
+    set: 'MO{value}'
+  math_normalize:
+    kind: number
+    label: Math normalize
+    min: -9.999999e+9
+    max: 9.999999e+9
+    set: 'MN{value}'
+
+readouts:
+  reading:
+    label: Reading
+    read: true
+    parse: number
+    poll: 2s
+
+actions:
+  restart:
+    label: Restart measurement (RE)
+    send: ['RE']
+  reset:
+    label: Initialize / Preset (IN)
+    send: ['IN']
+    confirm: true
+    assumes:
+      function: FREQ_A
+      auto_trig: true
+      single_cycle: false
+      avg_100: false
+      common_a: false
+      filter_a: false
+      sens_mode: false
+      remote_trig: false
+      a_coupling: DC
+      a_slope: POS
+      a_atten: X1
+      a_impedance: MEG
+      b_coupling: DC
+      b_slope: POS
+      b_atten: X1
+      b_impedance: MEG
+
+menu:
+  - Measurement: [function, reading, restart, gate_time, single_cycle, avg_100, start_arm, stop_arm]
+  - Input A: [a_coupling, a_slope, a_atten, a_impedance, a_trig_level, filter_a]
+  - Input B: [b_coupling, b_slope, b_atten, b_impedance, b_trig_level]
+  - Trigger & Math: [auto_trig, common_a, sens_mode, remote_trig, math_disable, math_offset, math_normalize]
+  - System: [reset]
+
+sim:
+  identity: 'HP5334A'
+  readouts:
+    reading: {value: 10000000.0, noise: 0.05}
