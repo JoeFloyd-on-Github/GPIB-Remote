@@ -52,7 +52,17 @@ export class Client {
     };
     ws.onmessage = (m) => {
       let msg;
-      try { msg = JSON.parse(m.data); } catch { return; }
+      try { msg = JSON.parse(m.data); } catch (e) {
+        // Never leave a request waiting forever on an answer that can't be read.
+        console.error("unreadable message from the server", e, String(m.data).slice(0, 200));
+        const id = /^\{"id":(\d+)/.exec(m.data);
+        const p = id && this.pending.get(Number(id[1]));
+        if (p) {
+          this.pending.delete(Number(id[1]));
+          p.reject(new ServerError({ code: "bad_message", msg: "the server's answer couldn't be read" }));
+        }
+        return;
+      }
       if (msg.id != null && this.pending.has(msg.id)) {
         const p = this.pending.get(msg.id);
         this.pending.delete(msg.id);

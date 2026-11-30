@@ -30,7 +30,7 @@ import time
 import urllib.parse
 import zipfile
 
-from .tcp import MAX_BACKLOG, MAX_LINE, Session
+from .tcp import MAX_BACKLOG, MAX_LINE, Session, to_json
 
 log = logging.getLogger(__name__)
 GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
@@ -193,7 +193,7 @@ class WsSession(Session):
         if obj.get("event") and t is not None and t.get_write_buffer_size() > MAX_BACKLOG:
             self.dropped += 1
             return
-        self.writer.write(ws_frame(0x1, json.dumps(obj, separators=(",", ":")).encode("utf-8")))
+        self.writer.write(ws_frame(0x1, to_json(obj).encode("utf-8")))
 
 
 class WebServer:

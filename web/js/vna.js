@@ -129,7 +129,9 @@ export class AnalyzerDisplay {
     for (const ch of this.channels) {
       for (const [name, complex] of [[this.d.formatted, false], [this.d.complex, true]]) {
         if (name && key === this.key(name, ch) && Array.isArray(entry.value)) {
-          this.data.set(ch, { complex: complex || this.formattedPairs(ch, entry.value), values: entry.value, t: entry.t,
+          // points with no value (sent as null; the 3589A's trace is all NaN just after a mode change)
+          const values = entry.value.map((x) => (x == null ? NaN : x));
+          this.data.set(ch, { complex: complex || this.formattedPairs(ch, values), values, t: entry.t,
             start: this.val(this.d.start, ch), stop: this.val(this.d.stop, ch) });
           this.redraw();
           return;

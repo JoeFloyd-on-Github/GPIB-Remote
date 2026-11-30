@@ -40,6 +40,10 @@ per-channel item. Each value is reported as `{"value", "t", "source"}` where `so
 it's judged from a status reading: the type's `infer`), `assumed` (last value set; the
 instrument can't be queried), or `unknown` (not yet known).
 
+Numbers that aren't finite (NaN, infinities) aren't JSON, so they are sent as `null`. A trace
+can hold them: the HP 3589A answers with NaNs for every point just after its measurement type
+changes. A `null` in a list means "no value at this point".
+
 ## Control locks
 
 Many clients may watch an instance; one may control it. `dev.lock` takes the lock; while

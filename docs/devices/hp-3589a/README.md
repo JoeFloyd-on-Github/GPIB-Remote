@@ -118,6 +118,14 @@ Status bits (chapter 5):
   marker), and fails only on the LO-unlocked error above. Both traces read as 401 values. The web
   display draws the spectrum with the analyzer's scale (reference -20 dBm at the top, 10 dB/div).
 
+- **Just after a measurement-type change** (`INST:SEL`) `CALC<n>:DATA?` answers with a NaN for
+  every point until the first sweep in the new mode. The server sent those as `NaN` in JSON,
+  which the browser couldn't parse, so the web client dropped the answer and the Live loop
+  waited for it forever ("reading the sweep..."). Non-finite numbers are now sent as `null`.
+- **Network mode turns the source on:** switching to `INST:SEL NETW` set `SOUR:OUTP` to on.
+- `DISP<n>:RES REFL` in network mode was refused: `-221,"Settings conflict; NORM REFL COEF
+  Measurement Required (See SWEPT NETWORK under Meas Type)"`; the result stayed S21.
+
 ## Still to check on the bench
 
 - What the outer circle of the polar and Smith displays is: the reference level, 4 x the

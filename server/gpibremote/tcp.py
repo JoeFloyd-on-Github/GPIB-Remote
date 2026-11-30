@@ -4,6 +4,7 @@ import asyncio
 import itertools
 import json
 import logging
+import math
 
 log = logging.getLogger(__name__)
 MAX_LINE = 16 << 20
@@ -11,8 +12,29 @@ MAX_BACKLOG = 4 << 20   # drop events for a client that stops reading
 _ids = itertools.count(1)
 
 
+def _finite(obj):
+    """obj with every NaN and infinity replaced by None."""
+    if isinstance(obj, float):
+        return obj if math.isfinite(obj) else None
+    if isinstance(obj, dict):
+        return {k: _finite(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_finite(v) for v in obj]
+    return obj
+
+
+def to_json(obj):
+    """Compact JSON text. NaN and infinities aren't JSON (a browser's JSON.parse refuses them), so
+    they are sent as null: an instrument's trace can hold NaNs (the 3589A's, right after its
+    measurement type changes)."""
+    try:
+        return json.dumps(obj, separators=(",", ":"), allow_nan=False)
+    except ValueError:
+        return json.dumps(_finite(obj), separators=(",", ":"), allow_nan=False)
+
+
 def dumps(obj):
-    return (json.dumps(obj, separators=(",", ":")) + "\n").encode("utf-8")
+    return (to_json(obj) + "\n").encode("utf-8")
 
 
 class Session:

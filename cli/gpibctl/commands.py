@@ -640,7 +640,7 @@ def _trace_lines(ctx, iid, m, key, values):
     out = [",".join(head)]
     for i, r in enumerate(rows):
         x = ("%.0f" % (sweep[0] + (sweep[1] - sweep[0]) * i / (n - 1) if n > 1 else sweep[0])) if sweep else str(i)
-        out.append(",".join([x] + ["%.10g" % v for v in r]))
+        out.append(",".join([x] + ["" if v is None else "%.10g" % v for v in r]))   # None: no value (NaN)
     return out
 
 

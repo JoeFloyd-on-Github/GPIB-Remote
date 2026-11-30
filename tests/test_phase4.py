@@ -514,3 +514,17 @@ class BlockRead(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class JsonNonFinite(unittest.TestCase):
+    """NaN and infinities aren't JSON: the server sends them as null (a browser can't parse NaN)."""
+
+    def test_nan_sent_as_null(self):
+        import json
+        from gpibremote.tcp import dumps, to_json
+        msg = {"id": 7, "ok": True, "result": {"value": [1.5, float("nan"), float("inf"), -float("inf")], "t": 1.0}}
+        text = to_json(msg)
+        self.assertNotIn("NaN", text)
+        self.assertEqual(json.loads(text)["result"]["value"], [1.5, None, None, None])
+        self.assertEqual(json.loads(dumps({"v": float("nan")})), {"v": None})
+        self.assertEqual(to_json({"a": [1, 2.5]}), '{"a":[1,2.5]}')
