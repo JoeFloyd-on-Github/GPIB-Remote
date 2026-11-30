@@ -369,7 +369,7 @@ class Phase4Types(unittest.TestCase):
                      ("tektronix.tds684b", "1.0.0"), ("tektronix.tds684b", "1.0.1"), ("tektronix.tds684b", "1.1.0"),
                      ("tektronix.tds684b", "1.1.1"), ("tektronix.tds684b", "1.1.2"), ("tektronix.tds684b", "1.1.3"),
                      ("tektronix.tds684b", "1.1.4"), ("tektronix.tds754c", "1.0.0"), ("tektronix.tds754c", "1.0.1"),
-                     ("hp.5334a", "1.0.0")):
+                     ("hp.5334a", "1.0.0"), ("hp.5334a", "1.0.1")):
             self.assertEqual(validate(self.raw(t, v)), [], t)
 
     def bad(self, raw, msg):
