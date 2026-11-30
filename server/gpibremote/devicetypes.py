@@ -1031,7 +1031,7 @@ def _check_display(e, raw):
                     "trig_level": controls, "trig_source": controls,
                     "ymult": readouts, "yoff": readouts, "yzero": readouts,
                     "xincr": readouts, "xzero": readouts, "pt_off": readouts}
-        extra = {"kind", "divisions_x", "divisions_y", "time_position_per_division"}
+        extra = {"kind", "divisions_x", "divisions_y", "time_position_per_division", "math"}
         for dk in ("divisions_x", "divisions_y"):
             dv = disp.get(dk)
             if dv is not None and (isinstance(dv, bool) or not isinstance(dv, int) or dv < 2):
@@ -1039,6 +1039,26 @@ def _check_display(e, raw):
         tpd = disp.get("time_position_per_division")
         if tpd is not None and (isinstance(tpd, bool) or not isinstance(tpd, (int, float)) or tpd <= 0):
             e.append("display.time_position_per_division: a positive number (10 for a position in percent)")
+        if "math" in disp:
+            ml = disp["math"]
+            if not isinstance(ml, list):
+                e.append("display.math: a list of {name, waveform, ...} mappings")
+            else:
+                for idx, entry in enumerate(ml):
+                    mp = "display.math[%d]" % idx
+                    if not isinstance(entry, dict) or not entry.get("name") or not entry.get("waveform"):
+                        e.append("%s: needs name and waveform" % mp)
+                        continue
+                    wf = entry["waveform"]
+                    if wf not in readouts:
+                        e.append("%s.waveform: %r is not one of the type's readouts" % (mp, wf))
+                    elif (readouts[wf] or {}).get("parse") != "list":
+                        e.append("%s.waveform: %r must have parse: list" % (mp, wf))
+                    if "enabled" in entry and entry["enabled"] not in controls:
+                        e.append("%s.enabled: %r is not one of the type's controls" % (mp, entry["enabled"]))
+                    for pk in ("ymult", "yoff", "yzero", "xincr", "xzero", "pt_off"):
+                        if pk in entry and entry[pk] not in readouts:
+                            e.append("%s.%s: %r is not one of the type's readouts" % (mp, pk, entry[pk]))
         trace_keys = ("waveform",)
     else:
         need = {"formatted": readouts, "start": controls, "stop": controls, "points": controls, "format": controls}

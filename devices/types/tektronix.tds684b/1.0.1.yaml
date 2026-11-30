@@ -1,0 +1,374 @@
+schema: 1
+type: tektronix.tds684b
+version: '1.0.1'
+title: Tektronix TDS 684B Oscilloscope
+manufacturer: Tektronix
+model: TDS 684B
+verified: false         # 1.0.0 from the Programmer Manual and initial queries on addr 29; full bench check pending
+description: >
+  1 GHz, 4-channel, 5 GS/s digitizing oscilloscope. Vertical, horizontal, trigger, and acquisition
+  settings are read back from the scope. Enabled channels' waveforms are transferred as 8-bit signed
+  binary blocks (RIBinary) and scaled via each channel's WFMP? preamble for time-aligned display.
+references:
+  - Tektronix TDS Family Oscilloscope Programmer Manual, 070-9876-00 (docs/devices/tektronix-tds684b/manuals)
+notes: >
+  1.0.1: fix `unless: {enabled: [false]}` (bool control value is False, not 'off') so disabled
+  channels are skipped during Check and reads.
+  1.0.0: first version from the Programmer Manual and initial bench probes on address 29 (firmware
+  CF:91.1CT FV:v4.2e). WFMP:YMU? is not supported as a standalone query on this firmware; WFMP? is
+  queried per channel after DAT:SOU CH<n> and parsed by the helper module.
+
+connection:
+  eos: "\n"
+  write_termination: "\n"
+  timeout: 10s
+
+identify:
+  probe: '*IDN?'
+  match: '^TEKTRONIX,TDS 684B,'
+
+errors:
+  query: 'ALLEV?'
+  none: '^(?:[01],"No events to report|\+?0,"No error")'
+  check_after_set: true
+
+init:
+  - 'HEADer OFF'
+
+helpers:
+  api: 1
+
+channels:
+  list:
+    CH1: {label: 'Channel 1', n: 1}
+    CH2: {label: 'Channel 2', n: 2}
+    CH3: {label: 'Channel 3', n: 3}
+    CH4: {label: 'Channel 4', n: 4}
+
+controls:
+  # Vertical (per channel)
+  enabled:
+    kind: bool
+    per_channel: true
+    label: Channel on
+    set: 'SELect:CH{channel.n} {value}'
+    get: 'SELect:CH{channel.n}?'
+    values: {'on': '1', 'off': '0'}
+  scale:
+    kind: number
+    per_channel: true
+    label: Vertical scale
+    unit: V
+    min: 0.001
+    max: 100
+    set: 'CH{channel.n}:SCAle {value}'
+    get: 'CH{channel.n}:SCAle?'
+  position:
+    kind: number
+    per_channel: true
+    label: Vertical position
+    unit: div
+    min: -8
+    max: 8
+    set: 'CH{channel.n}:POSition {value}'
+    get: 'CH{channel.n}:POSition?'
+  offset:
+    kind: number
+    per_channel: true
+    label: Vertical offset
+    unit: V
+    min: -1000
+    max: 1000
+    set: 'CH{channel.n}:OFFSet {value}'
+    get: 'CH{channel.n}:OFFSet?'
+  coupling:
+    kind: enum
+    per_channel: true
+    label: Coupling
+    set: 'CH{channel.n}:COUPling {value}'
+    get: 'CH{channel.n}:COUPling?'
+    options:
+      DC:  {label: DC, token: 'DC'}
+      AC:  {label: AC, token: 'AC'}
+      GND: {label: Ground, token: 'GND'}
+  impedance:
+    kind: enum
+    per_channel: true
+    label: Input impedance
+    set: 'CH{channel.n}:IMPedance {value}'
+    get: 'CH{channel.n}:IMPedance?'
+    options:
+      FIF: {label: '50 Ohm', token: 'FIFty', match: '^FIF'}
+      MEG: {label: '1 MOhm', token: 'MEG', match: '^MEG'}
+  bandwidth:
+    kind: enum
+    per_channel: true
+    label: Bandwidth limit
+    set: 'CH{channel.n}:BANdwidth {value}'
+    get: 'CH{channel.n}:BANdwidth?'
+    options:
+      TWE: {label: '20 MHz', token: 'TWEnty', match: '^TWE'}
+      TWO: {label: '250 MHz', token: 'TWOfifty', match: '^TWO'}
+      FUL: {label: 'Full (1 GHz)', token: 'FULl', match: '^FUL'}
+
+  # Horizontal
+  time_scale:
+    kind: number
+    label: Timebase scale
+    unit: s
+    min: 2.0e-10
+    max: 50
+    set: 'HORizontal:MAIn:SCAle {value}'
+    get: 'HORizontal:MAIn:SCAle?'
+  time_position:
+    kind: number
+    label: Trigger position
+    unit: '%'
+    min: 0
+    max: 100
+    set: 'HORizontal:TRIGger:POSition {value}'
+    get: 'HORizontal:TRIGger:POSition?'
+  record_length:
+    kind: enum
+    label: Record length
+    set: 'HORizontal:RECOrdlength {value}'
+    get: 'HORizontal:RECOrdlength?'
+    options:
+      '500':   {label: '500 points', token: '500', response: 500}
+      '1000':  {label: '1000 points', token: '1000', response: 1000}
+      '2500':  {label: '2500 points', token: '2500', response: 2500}
+      '5000':  {label: '5000 points', token: '5000', response: 5000}
+      '15000': {label: '15000 points', token: '15000', response: 15000}
+
+  # Acquisition
+  run_state:
+    kind: bool
+    label: Run / Stop
+    set: 'ACQuire:STATE {value}'
+    get: 'ACQuire:STATE?'
+    values: {'on': '1', 'off': '0'}
+  acq_mode:
+    kind: enum
+    label: Acquisition mode
+    set: 'ACQuire:MODe {value}'
+    get: 'ACQuire:MODe?'
+    options:
+      SAM:  {label: Sample, token: 'SAMple', match: '^SAM'}
+      PEAK: {label: Peak detect, token: 'PEAKdetect', match: '^PEAK'}
+      HIR:  {label: Hi-Res, token: 'HIRes', match: '^HIR'}
+      AVE:  {label: Average, token: 'AVErage', match: '^AVE'}
+      ENV:  {label: Envelope, token: 'ENVelope', match: '^ENV'}
+  acq_numavg:
+    kind: number
+    label: Averages
+    min: 2
+    max: 10000
+    format: '%d'
+    set: 'ACQuire:NUMAVg {value}'
+    get: 'ACQuire:NUMAVg?'
+  acq_stopafter:
+    kind: enum
+    label: Stop after
+    set: 'ACQuire:STOPAfter {value}'
+    get: 'ACQuire:STOPAfter?'
+    options:
+      RUNST: {label: Run / Stop, token: 'RUNSTop', match: '^RUNST'}
+      SEQ:   {label: Single sequence, token: 'SEQuence', match: '^SEQ'}
+
+  # Trigger
+  trig_mode:
+    kind: enum
+    label: Trigger mode
+    set: 'TRIGger:MAIn:MODe {value}'
+    get: 'TRIGger:MAIn:MODe?'
+    options:
+      AUTO: {label: Auto, token: 'AUTO'}
+      NORM: {label: Normal, token: 'NORMal', match: '^NORM'}
+  trig_source:
+    kind: enum
+    label: Trigger source
+    set: 'TRIGger:MAIn:EDGE:SOUrce {value}'
+    get: 'TRIGger:MAIn:EDGE:SOUrce?'
+    options:
+      CH1:  {label: Channel 1, token: 'CH1'}
+      CH2:  {label: Channel 2, token: 'CH2'}
+      CH3:  {label: Channel 3, token: 'CH3'}
+      CH4:  {label: Channel 4, token: 'CH4'}
+      LINE: {label: Line, token: 'LINE'}
+      AUX:  {label: Auxiliary, token: 'AUXiliary', match: '^AUX'}
+  trig_slope:
+    kind: enum
+    label: Trigger slope
+    set: 'TRIGger:MAIn:EDGE:SLOpe {value}'
+    get: 'TRIGger:MAIn:EDGE:SLOpe?'
+    options:
+      RIS:  {label: Rising, token: 'RISe', match: '^RIS'}
+      FALL: {label: Falling, token: 'FALL', match: '^FALL'}
+  trig_coupling:
+    kind: enum
+    label: Trigger coupling
+    set: 'TRIGger:MAIn:EDGE:COUPling {value}'
+    get: 'TRIGger:MAIn:EDGE:COUPling?'
+    options:
+      DC:    {label: DC, token: 'DC'}
+      AC:    {label: AC, token: 'AC'}
+      HFR:   {label: HF reject, token: 'HFRej', match: '^HFR'}
+      LFR:   {label: LF reject, token: 'LFRej', match: '^LFR'}
+      NOISE: {label: Noise reject, token: 'NOISErej', match: '^NOISE'}
+  trig_level:
+    kind: number
+    label: Trigger level
+    unit: V
+    min: -100
+    max: 100
+    set: 'TRIGger:MAIn:LEVel {value}'
+    get: 'TRIGger:MAIn:LEVel?'
+
+readouts:
+  wfmpre:
+    per_channel: true
+    label: Waveform preamble
+    query: 'DAT:SOU CH{channel.n};:DAT:ENC RIB;:DAT:WID 1;:WFMP?'
+    parse: text
+    fields: {helper: parse_wfmpre}
+    unless: {enabled: [false]}
+  ymult:
+    per_channel: true
+    label: Vertical scale factor
+    unit: V/cnt
+    decode: {readout: wfmpre, field: ymult}
+    parse: number
+    unless: {enabled: [false]}
+  yoff:
+    per_channel: true
+    label: Vertical offset (counts)
+    decode: {readout: wfmpre, field: yoff}
+    parse: number
+    unless: {enabled: [false]}
+  yzero:
+    per_channel: true
+    label: Vertical zero
+    unit: V
+    decode: {readout: wfmpre, field: yzero}
+    parse: number
+    unless: {enabled: [false]}
+  xincr:
+    per_channel: true
+    label: Sample interval
+    unit: s
+    decode: {readout: wfmpre, field: xincr}
+    parse: number
+    unless: {enabled: [false]}
+  xzero:
+    per_channel: true
+    label: Horizontal origin
+    unit: s
+    decode: {readout: wfmpre, field: xzero}
+    parse: number
+    unless: {enabled: [false]}
+  pt_off:
+    per_channel: true
+    label: Trigger point index
+    decode: {readout: wfmpre, field: pt_off}
+    parse: number
+    unless: {enabled: [false]}
+  waveform:
+    per_channel: true
+    label: Waveform
+    query: 'DAT:SOU CH{channel.n};:DAT:ENC RIB;:DAT:WID 1;:DAT:STAR 1;:DAT:STOP 15000;:CURV?'
+    block: int8
+    parse: list
+    unless: {enabled: [false]}
+  acq_count:
+    label: Acquisitions
+    query: 'ACQuire:NUMACq?'
+    parse: int
+    poll: 2s
+
+actions:
+  run:
+    label: Run
+    send: ['ACQuire:STATE RUN']
+    rereads: [run_state]
+  stop:
+    label: Stop
+    send: ['ACQuire:STATE STOP']
+    rereads: [run_state]
+  single:
+    label: Single
+    send: ['ACQuire:STOPAfter SEQ', 'ACQuire:STATE ON']
+    rereads: [run_state, acq_stopafter]
+  autoset:
+    label: Autoset
+    send: ['AUTOSet EXEC']
+    confirm: true
+    refresh: true
+  force_trigger:
+    label: Force trigger
+    send: ['TRIGger FORCe']
+  clear_status:
+    label: Clear status
+    send: ['*CLS']
+  reset:
+    label: Reset (*RST)
+    send: ['*RST']
+    confirm: true
+    refresh: true
+    resets: true
+
+display:
+  kind: oscilloscope
+  waveform: waveform
+  enabled: enabled
+  scale: scale
+  position: position
+  offset: offset
+  coupling: coupling
+  time_scale: time_scale
+  time_position: time_position
+  record_length: record_length
+  trig_level: trig_level
+  trig_source: trig_source
+  ymult: ymult
+  yoff: yoff
+  yzero: yzero
+  xincr: xincr
+  xzero: xzero
+  pt_off: pt_off
+  divisions_x: 10
+  divisions_y: 8
+  time_position_per_division: 10
+
+menu:
+  - Acquisition: [run_state, run, stop, single, force_trigger, autoset, acq_mode, acq_numavg, acq_stopafter, acq_count]
+  - Horizontal: [time_scale, time_position, record_length]
+  - Trigger: [trig_mode, trig_source, trig_slope, trig_coupling, trig_level]
+  - '{channel}': [enabled, scale, position, offset, coupling, impedance, bandwidth, ymult, xincr]
+  - System: [clear_status, reset]
+
+sim:
+  identity: 'TEKTRONIX,TDS 684B,0,CF:91.1CT FV:v4.2e'
+  controls:
+    enabled: {CH1: true, CH2: true, CH3: false, CH4: false}
+    scale: 0.1
+    position: 0.0
+    offset: 0.0
+    coupling: DC
+    impedance: MEG
+    bandwidth: FUL
+    time_scale: 5.0e-4
+    time_position: 50.0
+    record_length: '500'
+    run_state: true
+    acq_mode: SAM
+    acq_numavg: 16
+    acq_stopafter: RUNST
+    trig_mode: AUTO
+    trig_source: CH1
+    trig_slope: RIS
+    trig_coupling: DC
+    trig_level: 0.0
+  readouts:
+    wfmpre: {value: '1;8;BIN;RI;MSB;"Ch1, DC coupling, 100.0mVolts/div, 500.0us/div, 500 points, Sample mode";500;Y;"s";10.00E-6;0.0E+0;250;"Volts";4.000E-3;0.0E+0;0.0E+0'}
+    waveform: {sweep: record_length}
+    acq_count: {value: 42, noise: 1}

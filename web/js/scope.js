@@ -7,6 +7,8 @@ import { h, clear, numText, download, errText } from "./util.js";
 
 const CH_COLORS_LIGHT = ["#b45309", "#0369a1", "#a21caf", "#15803d"];
 const CH_COLORS_DARK  = ["#facc15", "#38bdf8", "#e879f9", "#4ade80"];
+const MATH_COLORS_LIGHT = ["#dc2626", "#ea580c", "#7c3aed"];
+const MATH_COLORS_DARK  = ["#f87171", "#fb923c", "#a78bfa"];
 const SETTINGS_EVERY = 5000;        // ms between re-reads of scope settings while live
 
 export function siText(v, unit) {
@@ -24,7 +26,8 @@ export class ScopeDisplay {
     this.view = view;
     this.d = view.model.display;
     this.channels = Object.keys(view.model.channels || {}).length ? Object.keys(view.model.channels) : [null];
-    this.data = new Map();          // channel -> {volts, times, t}
+    this.math = Array.isArray(this.d.math) ? this.d.math : [];
+    this.data = new Map();          // trace id (channel or math.name) -> {volts, times, t}
     this.hover = null;              // {x, y} pointer position in canvas CSS px
     this.live = !!view.app.prefs.scopeLive;
     this.autoScale = !!view.app.prefs.scopeAuto;
@@ -100,13 +103,21 @@ export class ScopeDisplay {
     const v = this.val(this.d.enabled, ch);
     return v !== false;
   }
+  mathEnabled(m) {
+    return m.enabled ? this.val(m.enabled, null) === true : true;
+  }
   color(idx) {
     const pal = this.mq.matches ? CH_COLORS_DARK : CH_COLORS_LIGHT;
+    return pal[idx % pal.length];
+  }
+  mathColor(idx) {
+    const pal = this.mq.matches ? MATH_COLORS_DARK : MATH_COLORS_LIGHT;
     return pal[idx % pal.length];
   }
 
   build() {
     for (const ch of this.channels) this._ingest(ch);
+    for (const m of this.math) this._ingestMath(m);
     this.redraw();
   }
 
@@ -119,29 +130,43 @@ export class ScopeDisplay {
       this.redraw();
       return;
     }
+    const matchedMath = this.math.filter((m) => m.waveform === key);
+    if (matchedMath.length) {
+      for (const m of matchedMath) this._ingestMath(m);
+      this.redraw();
+      return;
+    }
     // Settings or preamble updated: re-ingest & redraw
     const relevant = [this.d.scale, this.d.position, this.d.offset, this.d.enabled,
       this.d.time_scale, this.d.time_position, this.d.trig_level, this.d.trig_source,
-      this.d.ymult, this.d.yoff, this.d.yzero, this.d.xincr, this.d.xzero, this.d.pt_off].filter(Boolean);
+      this.d.ymult, this.d.yoff, this.d.yzero, this.d.xincr, this.d.xzero, this.d.pt_off,
+      ...this.math.flatMap((m) => [m.enabled, m.ymult, m.yoff, m.yzero, m.xincr, m.xzero, m.pt_off])].filter(Boolean);
     if (relevant.some((n) => key === n || key.endsWith("." + n))) {
       for (const ch of this.channels) this._ingest(ch);
+      for (const m of this.math) this._ingestMath(m);
       this.redraw();
     }
   }
 
   _ingest(ch) {
-    const e = this.view.state[this.key(this.d.waveform, ch)];
+    this._ingestSpec(ch, this.d, ch);
+  }
+  _ingestMath(m) {
+    this._ingestSpec(m.name, m, null);
+  }
+  _ingestSpec(id, spec, ch) {
+    const e = this.view.state[this.key(spec.waveform, ch)];
     if (!e || !Array.isArray(e.value) || !e.value.length) return;
     const raw = e.value;
-    const ymult = this.d.ymult ? Number(this.val(this.d.ymult, ch)) : NaN;
-    const yoff = this.d.yoff ? Number(this.val(this.d.yoff, ch) ?? 0) : 0;
-    const yzero = this.d.yzero ? Number(this.val(this.d.yzero, ch) ?? 0) : 0;
+    const ymult = spec.ymult ? Number(this.val(spec.ymult, ch)) : NaN;
+    const yoff = spec.yoff ? Number(this.val(spec.yoff, ch) ?? 0) : 0;
+    const yzero = spec.yzero ? Number(this.val(spec.yzero, ch) ?? 0) : 0;
     const scaleY = isFinite(ymult) && ymult > 0;
     const volts = raw.map((v) => v == null ? null : (scaleY ? (v - yoff) * ymult + yzero : Number(v)));
 
-    const xincr = this.d.xincr ? Number(this.val(this.d.xincr, ch)) : NaN;
-    const xzero = this.d.xzero ? Number(this.val(this.d.xzero, ch) ?? 0) : 0;
-    const ptOff = this.d.pt_off ? Number(this.val(this.d.pt_off, ch) ?? 0) : 0;
+    const xincr = spec.xincr ? Number(this.val(spec.xincr, ch)) : NaN;
+    const xzero = spec.xzero ? Number(this.val(spec.xzero, ch) ?? 0) : 0;
+    const ptOff = spec.pt_off ? Number(this.val(spec.pt_off, ch) ?? 0) : 0;
     const divX = Number(this.d.divisions_x || 10);
     const ts = Number(this.val(this.d.time_scale, null));
     const tpDiv = Number(this.val(this.d.time_position, null) ?? 50) / Number(this.d.time_position_per_division || 10);
@@ -154,7 +179,7 @@ export class ScopeDisplay {
     } else {
       for (let i = 0; i < n; i++) times[i] = i;
     }
-    this.data.set(ch, { volts, times, t: e.t, hasPreambleX: isFinite(xincr) && xincr > 0 });
+    this.data.set(id, { volts, times, t: e.t, hasPreambleX: isFinite(xincr) && xincr > 0 });
   }
 
   // -- acquisition loop -------------------------------------------------------------------------
@@ -206,6 +231,7 @@ export class ScopeDisplay {
           sk.add(this.key(n, ch));
         };
         for (const n of [this.d.time_scale, this.d.time_position, this.d.record_length, this.d.trig_level, this.d.trig_source]) add(n, null);
+        for (const m of this.math) add(m.enabled, null);
         for (const ch of this.channels) {
           for (const n of [this.d.enabled, this.d.scale, this.d.position, this.d.offset, this.d.coupling]) add(n, ch);
         }
@@ -213,6 +239,7 @@ export class ScopeDisplay {
         this.settingsAt = Date.now();
       }
       const active = this.channels.filter((ch) => this.enabled(ch));
+      const activeMath = this.math.filter((m) => this.mathEnabled(m));
       const preambleKeys = [this.d.ymult, this.d.yoff, this.d.yzero, this.d.xincr, this.d.xzero, this.d.pt_off].filter(Boolean);
       const readKeys = new Set();
       for (const ch of active) {
@@ -221,13 +248,22 @@ export class ScopeDisplay {
           if (d && d.query) readKeys.add(this.key(pn, ch));
         }
       }
+      for (const m of activeMath) {
+        for (const pn of [m.ymult, m.yoff, m.yzero, m.xincr, m.xzero, m.pt_off].filter(Boolean)) {
+          const d = (this.view.model.readouts || {})[pn];
+          if (d && d.query) readKeys.add(pn);
+        }
+      }
       for (const k of readKeys) {
         await get(k).catch(() => {});
       }
       for (const ch of active) {
         await get(this.key(this.d.waveform, ch));
       }
-      this.status.textContent = active.length ? "" : "No channels enabled";
+      for (const m of activeMath) {
+        await get(m.waveform);
+      }
+      this.status.textContent = (active.length || activeMath.length) ? "" : "No channels enabled";
     } catch (err) {
       this.status.textContent = errText(err);
     } finally {
@@ -260,6 +296,13 @@ export class ScopeDisplay {
       const pill = h("span", { class: "scope-pill" + (on ? "" : " off") },
         h("span", { class: "scope-swatch", style: "background:" + (on ? this.color(idx) : "var(--muted)") }),
         lbl);
+      this.legend.appendChild(pill);
+    });
+    this.math.forEach((m, idx) => {
+      const on = this.mathEnabled(m);
+      const pill = h("span", { class: "scope-pill" + (on ? "" : " off") },
+        h("span", { class: "scope-swatch", style: "background:" + (on ? this.mathColor(idx) : "var(--muted)") }),
+        m.name + (on ? "" : ": off"));
       this.legend.appendChild(pill);
     });
   }
@@ -309,6 +352,10 @@ export class ScopeDisplay {
     // Determine time window across all active traces
     const active = this.channels.map((ch, idx) => ({ ch, idx, rec: this.data.get(ch) }))
       .filter((x) => this.enabled(x.ch) && x.rec && x.rec.volts.length);
+    const activeMath = this.math.map((m, idx) => ({ m, idx, rec: this.data.get(m.name) }))
+      .filter((x) => this.mathEnabled(x.m) && x.rec && x.rec.volts.length);
+    const allTraces = [...active.map((a) => ({ label: a.ch || "CH1", rec: a.rec })),
+      ...activeMath.map((a) => ({ label: a.m.name, rec: a.rec }))];
 
     let tMin = 0, tMax = 1;
     const ts = Number(this.val(this.d.time_scale, null));
@@ -316,17 +363,17 @@ export class ScopeDisplay {
     if (!this.autoScale && isFinite(ts) && ts > 0) {
       tMin = -tpDiv * ts;
       tMax = (divX - tpDiv) * ts;
-    } else if (active.length) {
-      tMin = Math.min(...active.map((a) => a.rec.times[0]));
-      tMax = Math.max(...active.map((a) => a.rec.times[a.rec.times.length - 1]));
+    } else if (allTraces.length) {
+      tMin = Math.min(...allTraces.map((a) => a.rec.times[0]));
+      tMax = Math.max(...allTraces.map((a) => a.rec.times[a.rec.times.length - 1]));
       if (!(tMax > tMin)) { tMin = 0; tMax = 1; }
     }
 
-    // Auto-scale vertical bounds across all active channels if Auto scale is on
+    // Auto-scale vertical bounds across all active traces if Auto scale is on
     let autoVMin = -4, autoVMax = 4;
-    if (this.autoScale && active.length) {
+    if (this.autoScale && allTraces.length) {
       let lo = Infinity, hi = -Infinity;
-      for (const a of active) {
+      for (const a of allTraces) {
         for (const v of a.rec.volts) {
           if (v != null && isFinite(v)) { if (v < lo) lo = v; if (v > hi) hi = v; }
         }
@@ -339,24 +386,8 @@ export class ScopeDisplay {
     }
 
     const xOf = (t) => padL + ((t - tMin) / (tMax - tMin)) * gw;
-
-    // Draw each enabled channel
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(padL, padT, gw, gh);
-    ctx.clip();
-    for (const { ch, idx, rec } of active) {
-      const sc = Number(this.val(this.d.scale, ch));
-      const pos = Number(this.val(this.d.position, ch) ?? 0);
-      const off = Number(this.val(this.d.offset, ch) ?? 0);
-      const yOf = (v) => {
-        if (this.autoScale || !isFinite(sc) || sc <= 0) {
-          return padT + gh - ((v - autoVMin) / (autoVMax - autoVMin)) * gh;
-        }
-        const divs = (v - off) / sc + pos;     // divisions above center
-        return padT + gh * (0.5 - divs / divY);
-      };
-      ctx.strokeStyle = this.color(idx);
+    const drawSeries = (rec, color, yOf) => {
+      ctx.strokeStyle = color;
       ctx.lineWidth = 1.6;
       ctx.beginPath();
       let pen = false;
@@ -367,6 +398,34 @@ export class ScopeDisplay {
         if (!pen) { ctx.moveTo(px, py); pen = true; } else ctx.lineTo(px, py);
       }
       ctx.stroke();
+    };
+
+    // Draw each enabled channel and math trace
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(padL, padT, gw, gh);
+    ctx.clip();
+    for (const { ch, idx, rec } of active) {
+      const sc = Number(this.val(this.d.scale, ch));
+      const pos = Number(this.val(this.d.position, ch) ?? 0);
+      const off = Number(this.val(this.d.offset, ch) ?? 0);
+      drawSeries(rec, this.color(idx), (v) => {
+        if (this.autoScale || !isFinite(sc) || sc <= 0) {
+          return padT + gh - ((v - autoVMin) / (autoVMax - autoVMin)) * gh;
+        }
+        const divs = (v - off) / sc + pos;     // divisions above center
+        return padT + gh * (0.5 - divs / divY);
+      });
+    }
+    for (const { idx, rec } of activeMath) {
+      let mLo = Infinity, mHi = -Infinity;
+      for (const v of rec.volts) {
+        if (v != null && isFinite(v)) { if (v < mLo) mLo = v; if (v > mHi) mHi = v; }
+      }
+      const mSpan = isFinite(mLo) && isFinite(mHi) ? Math.max(mHi - mLo, 1e-6) : 1;
+      const mMin = this.autoScale ? autoVMin : mLo - 0.1 * mSpan;
+      const mMax = this.autoScale ? autoVMax : mHi + 0.1 * mSpan;
+      drawSeries(rec, this.mathColor(idx), (v) => padT + gh - ((v - mMin) / (mMax - mMin)) * gh);
     }
     ctx.restore();
 
@@ -405,7 +464,7 @@ export class ScopeDisplay {
     ctx.fillText(siText(tMax, "s"), padL + gw, padT + gh + 6);
 
     // Hover crosshair & tooltip
-    if (this.hover && active.length && this.hover.x >= padL && this.hover.x <= padL + gw &&
+    if (this.hover && allTraces.length && this.hover.x >= padL && this.hover.x <= padL + gw &&
         this.hover.y >= padT && this.hover.y <= padT + gh) {
       const tHover = tMin + ((this.hover.x - padL) / gw) * (tMax - tMin);
       ctx.strokeStyle = axis;
@@ -413,7 +472,7 @@ export class ScopeDisplay {
       ctx.beginPath(); ctx.moveTo(this.hover.x, padT); ctx.lineTo(this.hover.x, padT + gh); ctx.stroke();
       ctx.setLineDash([]);
       const lines = ["t = " + siText(tHover, "s")];
-      for (const { ch, rec } of active) {
+      for (const { label, rec } of allTraces) {
         // Nearest sample
         let best = 0, bestD = Infinity;
         for (let i = 0; i < rec.times.length; i++) {
@@ -421,7 +480,7 @@ export class ScopeDisplay {
           if (d < bestD) { bestD = d; best = i; }
         }
         const v = rec.volts[best];
-        lines.push((ch || "CH1") + ": " + (v == null ? "—" : siText(v, "V")));
+        lines.push(label + ": " + (v == null ? "—" : siText(v, "V")));
       }
       this.tip.textContent = lines.join(" · ");
       this.tip.hidden = false;
@@ -439,15 +498,18 @@ export class ScopeDisplay {
   }
 
   _alignedRows() {
-    const active = this.channels.filter((ch) => this.enabled(ch) && this.data.has(ch));
-    if (!active.length) return { cols: [], rows: [] };
-    const ref = this.data.get(active[0]);
+    const ids = [
+      ...this.channels.filter((ch) => this.enabled(ch) && this.data.has(ch)).map((ch) => ({ id: ch, col: (ch || "CH1") + "_V" })),
+      ...this.math.filter((m) => this.mathEnabled(m) && this.data.has(m.name)).map((m) => ({ id: m.name, col: m.name })),
+    ];
+    if (!ids.length) return { cols: [], rows: [] };
+    const ref = this.data.get(ids[0].id);
     const n = ref.times.length;
-    const cols = ["time_s", ...active.map((ch) => (ch || "CH1") + "_V")];
+    const cols = ["time_s", ...ids.map((x) => x.col)];
     const rows = [];
     for (let i = 0; i < n; i++) {
-      rows.push([ref.times[i], ...active.map((ch) => {
-        const r = this.data.get(ch);
+      rows.push([ref.times[i], ...ids.map((x) => {
+        const r = this.data.get(x.id);
         return i < r.volts.length ? r.volts[i] : null;
       })]);
     }

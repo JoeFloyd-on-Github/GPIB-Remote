@@ -2,8 +2,8 @@
 
 1 GHz, 4-channel, 5 GS/s digitizing oscilloscope. GPIB address **29** on the bench.
 
-- **Type:** `tektronix.tds684b` `1.0.0` ([1.0.0.yaml](../../../devices/types/tektronix.tds684b/1.0.0.yaml),
-  [1.0.0.helpers.py](../../../devices/types/tektronix.tds684b/1.0.0.helpers.py))
+- **Type:** `tektronix.tds684b` `1.1.0` ([1.1.0.yaml](../../../devices/types/tektronix.tds684b/1.1.0.yaml),
+  [1.1.0.helpers.py](../../../devices/types/tektronix.tds684b/1.1.0.helpers.py))
 - **Identity (`*IDN?`):** `TEKTRONIX,TDS 684B,0,CF:91.1CT FV:v4.2e`
 
 ## Sources
@@ -32,4 +32,6 @@
 
 ## Bench status
 
-- `1.0.0`: `*IDN?`, `HEAD?`, `SEL?`, `ACQ?`, `HOR?`, `CH1?`, `TRIG:MAI?`, `DAT:SOU CH1;:DAT:ENC RIB;:DAT:WID 1;:WFMP?`, and `CURV?` verified on address `29`. Full `gpibctl check` and per-control sweep on the bench pending.
+- `1.0.0`: `*IDN?`, `HEAD?`, `SEL?`, `ACQ?`, `HOR?`, `CH1?`, `TRIG:MAI?`, `DAT:SOU CH1;:DAT:ENC RIB;:DAT:WID 1;:WFMP?`, and `CURV?` verified on address `29`.
+- `1.0.1`: `gpibctl check scope` passed on address `29` (`67 passed, 0 failed, 8 skipped` for disabled `CH4`). `*OPT?` confirmed Option `2F` (Advanced DSP Math).
+- `1.1.0`: added `MATH1`–`MATH3` (enable, expression definition, averaging, preamble, and waveform readout/display).
