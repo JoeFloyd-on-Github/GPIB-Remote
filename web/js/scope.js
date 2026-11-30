@@ -51,6 +51,13 @@ export class ScopeDisplay {
     this.xyYSel = h("select", { class: "small", hidden: !this.xyMode, onchange: () => {
       this.xyY = this.xyYSel.value; this.view.app.prefs.scopeXYY = this.xyY; this.redraw();
     } }, this.channels.map((c) => h("option", { value: c, selected: c === this.xyY }, "Y: " + c)));
+    this.cursors = !!view.app.prefs.scopeCursors;
+    this.cursorA = 0.25;
+    this.cursorB = 0.75;
+    this.nextCursor = "A";
+    this.curBtn = h("button", { class: "small", onclick: () => this.setCursors(!this.cursors),
+      title: "Show A/B measurement cursors (click on the graticule to place A and B)" }, "Cursors");
+    this.cursorBar = h("div", { class: "muted small", style: "margin-top:6px", hidden: !this.cursors });
     this.tableBtn = h("button", { class: "small", onclick: () => this.toggleTable() }, "Table");
     this.canvas = h("canvas", { class: "scope-canvas" });
     this.tip = h("div", { class: "vna-tip", hidden: true });
@@ -58,13 +65,23 @@ export class ScopeDisplay {
     this.tableBox = h("div", { class: "chart-table vna-table", hidden: true });
     this.el = h("div", { class: "card vna" },
       h("div", { class: "card-head" }, h("h2", null, "Oscilloscope"), this.status, h("span", { class: "spacer" }),
-        this.liveBtn, this.autoBtn, this.channels.length >= 2 ? this.xyBtn : "", this.xyXSel, this.xyYSel,
+        this.liveBtn, this.autoBtn, this.curBtn, this.channels.length >= 2 ? this.xyBtn : "", this.xyXSel, this.xyYSel,
         h("button", { class: "small", onclick: () => this.readOnce(true), title: "Read enabled waveforms and settings once" }, "Read waveforms"),
         this.tableBtn,
         h("button", { class: "small", onclick: () => this.csv(), title: "Download time-aligned waveforms as CSV" }, "CSV")),
       this.legend,
       this.wrap,
+      this.cursorBar,
       this.tableBox);
+    this.canvas.addEventListener("click", (e) => {
+      if (!this.cursors || this.xyMode) return;
+      const r = this.canvas.getBoundingClientRect();
+      const padL = 44, padR = 16, gw = Math.max(1, r.width - padL - padR);
+      const frac = Math.max(0, Math.min(1, (e.clientX - r.left - padL) / gw));
+      if (this.nextCursor === "A") { this.cursorA = frac; this.nextCursor = "B"; }
+      else { this.cursorB = frac; this.nextCursor = "A"; }
+      this.redraw();
+    });
     this.canvas.addEventListener("mousemove", (e) => {
       const r = this.canvas.getBoundingClientRect();
       this.hover = { x: e.clientX - r.left, y: e.clientY - r.top };
@@ -89,6 +106,7 @@ export class ScopeDisplay {
     this.mq.addEventListener("change", this.onTheme);
     this.build();
     this.setAuto(this.autoScale);
+    this.setCursors(this.cursors);
     this.setXY(this.xyMode);
     this.setLive(this.live);
     this._bgTimer = setInterval(() => {
@@ -222,6 +240,14 @@ export class ScopeDisplay {
     this.xyBtn.classList.toggle("on", this.xyMode);
     this.xyXSel.hidden = !this.xyMode;
     this.xyYSel.hidden = !this.xyMode;
+    this.redraw();
+  }
+
+  setCursors(on) {
+    this.cursors = !!on;
+    this.view.app.prefs.scopeCursors = this.cursors;
+    this.curBtn.classList.toggle("on", this.cursors);
+    this.cursorBar.hidden = !this.cursors || this.xyMode;
     this.redraw();
   }
 
@@ -484,27 +510,134 @@ export class ScopeDisplay {
     }
     ctx.restore();
 
-    // Ground reference markers on left edge (when in scope scale)
-    if (!this.autoScale) {
-      ctx.font = "11px system-ui, sans-serif";
-      ctx.textBaseline = "middle";
-      for (const { ch, idx } of active) {
+    // Ground reference markers on left edge (1▸..4▸)
+    ctx.font = "11px system-ui, sans-serif";
+    ctx.textBaseline = "middle";
+    ctx.textAlign = "left";
+    for (const { ch, idx } of active) {
+      let gy;
+      if (this.autoScale) {
+        gy = padT + gh - ((0 - autoVMin) / (autoVMax - autoVMin)) * gh;
+      } else {
         const pos = Number(this.val(this.d.position, ch) ?? 0);
-        const gy = padT + gh * (0.5 - pos / divY);
-        if (gy >= padT && gy <= padT + gh) {
-          ctx.fillStyle = this.color(idx);
-          ctx.fillText((idx + 1) + "▸", 4, gy);
-        }
+        gy = padT + gh * (0.5 - pos / divY);
+      }
+      if (gy >= padT && gy <= padT + gh) {
+        ctx.fillStyle = this.color(idx);
+        ctx.fillText((idx + 1) + "▸", 4, gy);
       }
     }
 
-    // Trigger time marker (t = 0) at top
+    // Trigger time marker (▾ T) at top (t = 0)
     if (0 >= tMin && 0 <= tMax) {
       const tx = xOf(0);
       ctx.fillStyle = textCol;
       ctx.font = "11px system-ui, sans-serif";
       ctx.textAlign = "center";
-      ctx.fillText("▾", tx, padT - 4);
+      ctx.textBaseline = "bottom";
+      ctx.fillText("▾ T", tx, padT - 1);
+    }
+
+    // Trigger level marker (◂ T) on right edge & horizontal dashed line
+    const tSrc = this.d.trig_source ? this.val(this.d.trig_source, null) : null;
+    const tLvl = this.d.trig_level ? Number(this.val(this.d.trig_level, null)) : NaN;
+    if (isFinite(tLvl)) {
+      let ty = null;
+      const srcIdx = this.channels.indexOf(tSrc);
+      const srcCol = srcIdx >= 0 ? this.color(srcIdx) : textCol;
+      if (this.autoScale) {
+        ty = padT + gh - ((tLvl - autoVMin) / (autoVMax - autoVMin)) * gh;
+      } else if (srcIdx >= 0) {
+        const scT = Number(this.val(this.d.scale, tSrc));
+        const posT = Number(this.val(this.d.position, tSrc) ?? 0);
+        const offT = Number(this.val(this.d.offset, tSrc) ?? 0);
+        if (isFinite(scT) && scT > 0) ty = padT + gh * (0.5 - ((tLvl - offT) / scT + posT) / divY);
+      }
+      if (ty !== null && ty >= padT && ty <= padT + gh) {
+        ctx.save();
+        ctx.strokeStyle = srcCol;
+        ctx.globalAlpha = 0.45;
+        ctx.setLineDash([5, 5]);
+        ctx.beginPath(); ctx.moveTo(padL, ty); ctx.lineTo(padL + gw, ty); ctx.stroke();
+        ctx.restore();
+        ctx.fillStyle = srcCol;
+        ctx.font = "11px system-ui, sans-serif";
+        ctx.textAlign = "right";
+        ctx.textBaseline = "middle";
+        ctx.fillText("◂T", w - 2, ty);
+      }
+    }
+
+    // Interactive A/B measurement cursors & waveform dot markers
+    const nearestSample = (rec, tVal) => {
+      let best = 0, bestD = Infinity;
+      for (let i = 0; i < rec.times.length; i++) {
+        const d = Math.abs(rec.times[i] - tVal);
+        if (d < bestD) { bestD = d; best = i; }
+      }
+      return rec.volts[best];
+    };
+    const yForTrace = (tr, v) => {
+      if (tr.isMath) {
+        let mLo = Infinity, mHi = -Infinity;
+        for (const x of tr.rec.volts) if (x != null && isFinite(x)) { if (x < mLo) mLo = x; if (x > mHi) mHi = x; }
+        const mSpan = isFinite(mLo) && isFinite(mHi) ? Math.max(mHi - mLo, 1e-6) : 1;
+        const mMin = this.autoScale ? autoVMin : mLo - 0.1 * mSpan;
+        const mMax = this.autoScale ? autoVMax : mHi + 0.1 * mSpan;
+        return padT + gh - ((v - mMin) / (mMax - mMin)) * gh;
+      }
+      const sc = Number(this.val(this.d.scale, tr.ch));
+      const pos = Number(this.val(this.d.position, tr.ch) ?? 0);
+      const off = Number(this.val(this.d.offset, tr.ch) ?? 0);
+      if (this.autoScale || !isFinite(sc) || sc <= 0) {
+        return padT + gh - ((v - autoVMin) / (autoVMax - autoVMin)) * gh;
+      }
+      return padT + gh * (0.5 - ((v - off) / sc + pos) / divY);
+    };
+    const traceRefs = [
+      ...active.map((a) => ({ label: a.ch || "CH1", ch: a.ch, rec: a.rec, color: this.color(a.idx), isMath: false })),
+      ...activeMath.map((a) => ({ label: a.m.name, ch: null, rec: a.rec, color: this.mathColor(a.idx), isMath: true })),
+    ];
+    if (this.cursors) {
+      this.cursorBar.hidden = false;
+      const tA = tMin + this.cursorA * (tMax - tMin);
+      const tB = tMin + this.cursorB * (tMax - tMin);
+      const xA = padL + this.cursorA * gw, xB = padL + this.cursorB * gw;
+      for (const [lbl, cxPos, tPos] of [["A", xA, tA], ["B", xB, tB]]) {
+        ctx.save();
+        ctx.strokeStyle = lbl === "A" ? "#38bdf8" : "#f59e0b";
+        ctx.lineWidth = 1.2;
+        ctx.setLineDash([4, 3]);
+        ctx.beginPath(); ctx.moveTo(cxPos, padT); ctx.lineTo(cxPos, padT + gh); ctx.stroke();
+        ctx.restore();
+        ctx.fillStyle = lbl === "A" ? "#38bdf8" : "#f59e0b";
+        ctx.font = "bold 11px system-ui, sans-serif";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "bottom";
+        ctx.fillText(lbl, cxPos, padT - 1);
+        for (const tr of traceRefs) {
+          const v = nearestSample(tr.rec, tPos);
+          if (v != null && isFinite(v)) {
+            const py = yForTrace(tr, v);
+            if (py >= padT && py <= padT + gh) {
+              ctx.fillStyle = tr.color;
+              ctx.beginPath(); ctx.arc(cxPos, py, 3.5, 0, Math.PI * 2); ctx.fill();
+            }
+          }
+        }
+      }
+      const dt = Math.abs(tB - tA);
+      const parts = ["A: " + siText(tA, "s"), "B: " + siText(tB, "s"),
+        "Δt: " + siText(dt, "s") + (dt > 0 ? " (" + siText(1 / dt, "Hz") + ")" : "")];
+      for (const tr of traceRefs) {
+        const vA = nearestSample(tr.rec, tA), vB = nearestSample(tr.rec, tB);
+        if (vA != null && vB != null) {
+          parts.push(tr.label + ": A=" + siText(vA, "V") + " B=" + siText(vB, "V") + " ΔV=" + siText(vB - vA, "V"));
+        }
+      }
+      this.cursorBar.textContent = parts.join("  ·  ");
+    } else {
+      this.cursorBar.hidden = true;
     }
 
     // Bottom time axis labels + scope time/div & trigger readout
@@ -515,8 +648,6 @@ export class ScopeDisplay {
     ctx.fillText(siText(tMin, "s"), padL, padT + gh + 6);
     ctx.textAlign = "center";
     const hLbl = isFinite(ts) && ts > 0 ? "M: " + siText(ts, "s/div") : siText((tMin + tMax) / 2, "s");
-    const tSrc = this.d.trig_source ? this.val(this.d.trig_source, null) : null;
-    const tLvl = this.d.trig_level ? Number(this.val(this.d.trig_level, null)) : NaN;
     const trigLbl = tSrc ? " · T: " + tSrc + (isFinite(tLvl) ? " " + siText(tLvl, "V") : "") : "";
     ctx.fillText(hLbl + trigLbl, padL + gw / 2, padT + gh + 6);
     ctx.textAlign = "right";
