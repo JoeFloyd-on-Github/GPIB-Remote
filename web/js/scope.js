@@ -904,7 +904,7 @@ export class ScopeDisplay {
   _alignedRows() {
     const ids = [
       ...this.channels.filter((ch) => this.enabled(ch) && this.data.has(ch)).map((ch) => ({ id: ch, col: (ch || "CH1") + "_V" })),
-      ...this.math.filter((m) => this.mathEnabled(m) && this.data.has(m.name)).map((m) => ({ id: m.name, col: m.name })),
+      ...this.math.filter((m) => this.mathEnabled(m) && this.data.has(m.name) && !this.data.get(m.name).isFreq).map((m) => ({ id: m.name, col: m.name })),
     ];
     if (!ids.length) return { cols: [], rows: [] };
     const ref = this.data.get(ids[0].id);

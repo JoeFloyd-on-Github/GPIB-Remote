@@ -871,12 +871,16 @@ display:
   divisions_x: 10               # optional: horizontal divisions (default 10)
   divisions_y: 8                # optional: vertical divisions (default 8)
   time_position_per_division: 10  # optional: time_position units per division (10: percent)
+  math:                         # optional: list of math waveforms (time-domain or FFT)
+    - {name: MATH1, waveform: math1_waveform, enabled: math1_enabled, ymult: math1_ymult,
+       yoff: math1_yoff, yzero: math1_yzero, xincr: math1_xincr, xzero: math1_xzero, pt_off: math1_pt_off}
 ```
 
-All enabled channels are drawn time-aligned on the same graticule, each with its own vertical
-scale, position, and offset. When `ymult` (and optionally `yoff`, `yzero`, `xincr`, `xzero`,
-`pt_off`) are given, raw integer samples are scaled to Volts and seconds before plotting and CSV
-export.
+All enabled channels and time-domain `math` traces are drawn time-aligned on the same graticule,
+each channel with its own vertical scale, position, and offset. Frequency-domain `math` traces
+(FFT, `Hz`) are drawn on a separate spectrum graticule below. When `ymult` (and optionally `yoff`,
+`yzero`, `xincr`, `xzero`, `pt_off`) are given, raw integer samples are scaled to Volts and seconds
+(or Hz and dB) before plotting and CSV export.
 
 ## 16. Roles (for test scripts)
 

@@ -559,7 +559,7 @@ class ScopeDisplayTest(unittest.TestCase):
             a = stack.client("alice")
             try:
                 a.request("instances.create", instance={
-                    "id": "scope", "type": "tektronix.tds684b@1.0.0", "address": {"pad": 29}})
+                    "id": "scope", "type": "tektronix.tds684b@1.1.2", "address": {"pad": 29}})
                 wf1 = a.request("dev.get", instance="scope", key="CH1.waveform")["value"]
                 wf2 = a.request("dev.get", instance="scope", key="CH2.waveform")["value"]
                 self.assertEqual(len(wf1), 500)
@@ -578,6 +578,18 @@ class ScopeDisplayTest(unittest.TestCase):
                 self.assertEqual(rc, 0)
                 self.assertEqual(out[0], "time_s,volts")
                 self.assertEqual(len(out), 501)
+                a.request("dev.set", instance="scope", key="math1_enabled", value=True)
+                buf2 = io.StringIO()
+                ctx2 = cli_cmds.Context(lambda: Bench("127.0.0.1", stack.port), out=buf2)
+                try:
+                    args2 = cli_cmds.build_parser().parse_args(["get", "scope", "math1_waveform", "--full"])
+                    rc2 = cli_cmds.run(ctx2, args2)
+                finally:
+                    ctx2.close()
+                out2 = buf2.getvalue().splitlines()
+                self.assertEqual(rc2, 0)
+                self.assertEqual(out2[0], "time_s,volts")
+                self.assertEqual(len(out2), 501)
             finally:
                 a.close()
                 stack.stop()

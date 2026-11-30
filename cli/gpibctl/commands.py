@@ -639,31 +639,36 @@ def _trace_lines(ctx, iid, m, key, values):
                 pairs = pairs or (points > 0 and len(values) == 2 * points)
             except (KeyError, TypeError, ValueError, ServerError):
                 pass
-        elif kind == "oscilloscope" and name == disp.get("waveform"):
-            def opt(dname, default):
-                if dname not in disp:
-                    return default
-                try:
-                    v = setting(dname)
-                    return default if v is None else float(v)
-                except (KeyError, TypeError, ValueError, ServerError):
-                    return default
-            ymult = opt("ymult", None)
-            if ymult is not None:
-                yoff = opt("yoff", 0.0)
-                yzero = opt("yzero", 0.0)
-                values = [None if v is None else (v - yoff) * ymult + yzero for v in values]
-            xincr = opt("xincr", None)
-            if xincr is not None:
-                xzero = opt("xzero", 0.0)
-                pt_off = opt("pt_off", 0.0)
-                time_axis = lambda i, _n: (i - pt_off) * xincr + xzero
-            else:
-                ts = opt("time_scale", None)
-                if ts is not None:
-                    dx = float(disp.get("divisions_x", 10))
-                    tp = opt("time_position", 50.0) / float(disp.get("time_position_per_division", 10))
-                    time_axis = lambda i, n: ((i / max(1, n - 1)) * dx - tp) * ts
+        elif kind == "oscilloscope":
+            spec = disp if name == disp.get("waveform") else next(
+                (me for me in (disp.get("math") or []) if isinstance(me, dict) and me.get("waveform") == name), None)
+            if spec is not None:
+                def opt(dname, default):
+                    if dname not in spec:
+                        return default
+                    try:
+                        v = dev.get_entry(k(spec[dname]), fresh=False)["value"]
+                        if v is None:
+                            v = dev.get_entry(k(spec[dname]))["value"]
+                        return default if v is None else float(v)
+                    except (KeyError, TypeError, ValueError, ServerError):
+                        return default
+                ymult = opt("ymult", None)
+                if ymult is not None:
+                    yoff = opt("yoff", 0.0)
+                    yzero = opt("yzero", 0.0)
+                    values = [None if v is None else (v - yoff) * ymult + yzero for v in values]
+                xincr = opt("xincr", None)
+                if xincr is not None:
+                    xzero = opt("xzero", 0.0)
+                    pt_off = opt("pt_off", 0.0)
+                    time_axis = lambda i, _n: (i - pt_off) * xincr + xzero
+                elif spec is disp:
+                    ts = opt("time_scale", None)
+                    if ts is not None:
+                        dx = float(disp.get("divisions_x", 10))
+                        tp = opt("time_position", 50.0) / float(disp.get("time_position_per_division", 10))
+                        time_axis = lambda i, n: ((i / max(1, n - 1)) * dx - tp) * ts
     rows = [values[i:i + 2] for i in range(0, len(values), 2)] if pairs else [[v] for v in values]
     n = len(rows)
     xhead = "frequency_hz" if sweep else "time_s" if time_axis else "point"
