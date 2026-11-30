@@ -62,6 +62,9 @@ export class ScopeDisplay {
     this.canvas = h("canvas", { class: "scope-canvas" });
     this.tip = h("div", { class: "vna-tip", hidden: true });
     this.wrap = h("div", { class: "vna-wrap" }, this.canvas, this.tip);
+    this.fftCanvas = h("canvas", { class: "scope-canvas" });
+    this.fftTip = h("div", { class: "vna-tip", hidden: true });
+    this.fftWrap = h("div", { class: "vna-wrap", style: "margin-top:8px", hidden: true }, this.fftCanvas, this.fftTip);
     this.tableBox = h("div", { class: "chart-table vna-table", hidden: true });
     this.el = h("div", { class: "card vna" },
       h("div", { class: "card-head" }, h("h2", null, "Oscilloscope"), this.status, h("span", { class: "spacer" }),
@@ -72,7 +75,19 @@ export class ScopeDisplay {
       this.legend,
       this.wrap,
       this.cursorBar,
+      this.fftWrap,
       this.tableBox);
+    this.fftHover = null;
+    this.fftCanvas.addEventListener("mousemove", (e) => {
+      const r = this.fftCanvas.getBoundingClientRect();
+      this.fftHover = { x: e.clientX - r.left, y: e.clientY - r.top };
+      this.redraw();
+    });
+    this.fftCanvas.addEventListener("mouseleave", () => {
+      this.fftHover = null;
+      this.fftTip.hidden = true;
+      this.redraw();
+    });
     this.canvas.addEventListener("click", (e) => {
       if (!this.cursors || this.xyMode) return;
       const r = this.canvas.getBoundingClientRect();
@@ -216,7 +231,18 @@ export class ScopeDisplay {
     } else {
       for (let i = 0; i < n; i++) times[i] = i;
     }
-    this.data.set(id, { volts, times, t: e.t, hasPreambleX: isFinite(xincr) && xincr > 0 });
+    let isFreq = spec !== this.d && isFinite(xincr) && xincr >= 1;
+    let yUnit = isFreq ? "dB" : "V";
+    const ymDef = spec.ymult ? (this.view.model.readouts || {})[spec.ymult] : null;
+    const wpName = ymDef && ymDef.decode ? ymDef.decode.readout : null;
+    const wpStr = wpName ? String((this.view.state[this.key(wpName, ch)] || {}).value || "") : "";
+    if (wpStr.includes(';"Hz";')) { isFreq = true; }
+    const mUnit = wpStr.match(/;"(Hz|s)";[^;]*;[^;]*;[^;]*;"([^"]+)"/);
+    if (mUnit) {
+      isFreq = mUnit[1] === "Hz";
+      yUnit = mUnit[2] === "Volts" ? "V" : mUnit[2];
+    }
+    this.data.set(id, { volts, times, t: e.t, hasPreambleX: isFinite(xincr) && xincr > 0, isFreq, yUnit });
   }
 
   // -- acquisition loop -------------------------------------------------------------------------
@@ -430,13 +456,21 @@ export class ScopeDisplay {
       return;
     }
 
-    // Determine time window across all active traces
+    // Determine time window across all active time-domain traces (exclude FFT frequency-domain math traces)
     const active = this.channels.map((ch, idx) => ({ ch, idx, rec: this.data.get(ch) }))
       .filter((x) => this.enabled(x.ch) && x.rec && x.rec.volts.length);
     const activeMath = this.math.map((m, idx) => ({ m, idx, rec: this.data.get(m.name) }))
       .filter((x) => this.mathEnabled(x.m) && x.rec && x.rec.volts.length);
+    const timeMath = activeMath.filter((x) => !x.rec.isFreq);
+    const freqMath = activeMath.filter((x) => x.rec.isFreq);
     const allTraces = [...active.map((a) => ({ label: a.ch || "CH1", rec: a.rec })),
-      ...activeMath.map((a) => ({ label: a.m.name, rec: a.rec }))];
+      ...timeMath.map((a) => ({ label: a.m.name, rec: a.rec }))];
+    if (freqMath.length) {
+      this.fftWrap.hidden = false;
+      this._drawFFT(freqMath, w, dark, bg, grid, axis, textCol);
+    } else {
+      this.fftWrap.hidden = true;
+    }
 
     let tMin = 0, tMax = 1;
     const ts = Number(this.val(this.d.time_scale, null));
@@ -498,7 +532,7 @@ export class ScopeDisplay {
         return padT + gh * (0.5 - divs / divY);
       });
     }
-    for (const { idx, rec } of activeMath) {
+    for (const { idx, rec } of timeMath) {
       let mLo = Infinity, mHi = -Infinity;
       for (const v of rec.volts) {
         if (v != null && isFinite(v)) { if (v < mLo) mLo = v; if (v > mHi) mHi = v; }
@@ -596,7 +630,7 @@ export class ScopeDisplay {
     };
     const traceRefs = [
       ...active.map((a) => ({ label: a.ch || "CH1", ch: a.ch, rec: a.rec, color: this.color(a.idx), isMath: false })),
-      ...activeMath.map((a) => ({ label: a.m.name, ch: null, rec: a.rec, color: this.mathColor(a.idx), isMath: true })),
+      ...timeMath.map((a) => ({ label: a.m.name, ch: null, rec: a.rec, color: this.mathColor(a.idx), isMath: true })),
     ];
     if (this.cursors) {
       this.cursorBar.hidden = false;
@@ -732,6 +766,100 @@ export class ScopeDisplay {
     const yLbl = "Y (" + this.xyY + "): " + (isFinite(scY) && scY > 0 && !this.autoScale ? siText(scY, "V/div") : "auto");
     ctx.fillText(xLbl + " · " + yLbl, padL + gw / 2, padT + gh + 6);
     this.tip.hidden = true;
+  }
+
+  _drawFFT(freqMath, w, dark, bg, grid, axis, textCol) {
+    const ht = Math.max(200, Math.round(w * 0.34));
+    const dpr = window.devicePixelRatio || 1;
+    this.fftCanvas.width = Math.round(w * dpr);
+    this.fftCanvas.height = Math.round(ht * dpr);
+    this.fftCanvas.style.width = w + "px";
+    this.fftCanvas.style.height = ht + "px";
+    const ctx = this.fftCanvas.getContext("2d");
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, w, ht);
+
+    const padL = 54, padR = 16, padT = 18, padB = 26;
+    const gw = w - padL - padR, gh = ht - padT - padB;
+    const divX = 10, divY = 8;
+    ctx.strokeStyle = grid;
+    ctx.lineWidth = 1;
+    for (let i = 0; i <= divX; i++) {
+      const x = Math.round(padL + (gw * i) / divX) + 0.5;
+      ctx.beginPath(); ctx.moveTo(x, padT); ctx.lineTo(x, padT + gh); ctx.stroke();
+    }
+    for (let j = 0; j <= divY; j++) {
+      const y = Math.round(padT + (gh * j) / divY) + 0.5;
+      ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(padL + gw, y); ctx.stroke();
+    }
+
+    const fMin = Math.min(...freqMath.map((a) => a.rec.times[0]));
+    const fMax = Math.max(...freqMath.map((a) => a.rec.times[a.rec.times.length - 1]));
+    const fSpan = Math.max(fMax - fMin, 1);
+    let yLo = Infinity, yHi = -Infinity;
+    for (const a of freqMath) {
+      for (const v of a.rec.volts) if (v != null && isFinite(v)) { if (v < yLo) yLo = v; if (v > yHi) yHi = v; }
+    }
+    const ySpan = isFinite(yLo) && isFinite(yHi) ? Math.max(yHi - yLo, 1e-6) : 1;
+    const yMin = yLo - 0.1 * ySpan, yMax = yHi + 0.1 * ySpan;
+    const xOf = (f) => padL + ((f - fMin) / fSpan) * gw;
+    const yOf = (v) => padT + gh - ((v - yMin) / (yMax - yMin)) * gh;
+
+    ctx.save();
+    ctx.beginPath(); ctx.rect(padL, padT, gw, gh); ctx.clip();
+    for (const { idx, rec } of freqMath) {
+      ctx.strokeStyle = this.mathColor(idx);
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      let pen = false;
+      for (let i = 0; i < rec.volts.length; i++) {
+        const v = rec.volts[i];
+        if (v == null || !isFinite(v)) { pen = false; continue; }
+        const px = xOf(rec.times[i]), py = yOf(v);
+        if (!pen) { ctx.moveTo(px, py); pen = true; } else ctx.lineTo(px, py);
+      }
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    const u = freqMath[0].rec.yUnit || "dB";
+    ctx.fillStyle = textCol;
+    ctx.font = "11px system-ui, sans-serif";
+    ctx.textBaseline = "middle";
+    ctx.textAlign = "right";
+    ctx.fillText(numText(Number(yMax.toPrecision(4))) + " " + u, padL - 4, padT + 4);
+    ctx.fillText(numText(Number(yMin.toPrecision(4))) + " " + u, padL - 4, padT + gh - 4);
+    ctx.textBaseline = "top";
+    ctx.textAlign = "left";
+    ctx.fillText(siText(fMin, "Hz"), padL, padT + gh + 6);
+    ctx.textAlign = "center";
+    ctx.fillText("FFT (" + freqMath.map((a) => a.m.name).join(", ") + " · " + siText(fSpan / divX, "Hz/div") + ")", padL + gw / 2, padT + gh + 6);
+    ctx.textAlign = "right";
+    ctx.fillText(siText(fMax, "Hz"), padL + gw, padT + gh + 6);
+
+    if (this.fftHover && this.fftHover.x >= padL && this.fftHover.x <= padL + gw &&
+        this.fftHover.y >= padT && this.fftHover.y <= padT + gh) {
+      const fH = fMin + ((this.fftHover.x - padL) / gw) * fSpan;
+      ctx.strokeStyle = axis;
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath(); ctx.moveTo(this.fftHover.x, padT); ctx.lineTo(this.fftHover.x, padT + gh); ctx.stroke();
+      ctx.setLineDash([]);
+      const lines = ["f = " + siText(fH, "Hz")];
+      for (const { m, rec } of freqMath) {
+        let best = 0, bestD = Infinity;
+        for (let i = 0; i < rec.times.length; i++) {
+          const d = Math.abs(rec.times[i] - fH);
+          if (d < bestD) { bestD = d; best = i; }
+        }
+        const v = rec.volts[best];
+        lines.push(m.name + ": " + (v == null ? "—" : numText(Number(v.toPrecision(5))) + " " + (rec.yUnit || u)));
+      }
+      this.fftTip.textContent = lines.join(" · ");
+      this.fftTip.hidden = false;
+    } else {
+      this.fftTip.hidden = true;
+    }
   }
 
   // -- table & CSV ------------------------------------------------------------------------------
