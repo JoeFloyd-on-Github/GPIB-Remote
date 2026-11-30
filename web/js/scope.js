@@ -127,6 +127,9 @@ export class ScopeDisplay {
     this.setCursors(this.cursors);
     this.setXY(this.xyMode);
     this.setLive(this.live);
+    if (!this.live && this.view.summary.online !== false) {
+      this.readOnce(true).catch(() => {});
+    }
     this._bgTimer = setInterval(() => {
       if (!this.dead && !this.live && !this.reading && this.view.summary.online !== false) {
         this.refreshSettings().catch(() => {});
@@ -192,9 +195,13 @@ export class ScopeDisplay {
       return;
     }
     // Settings or preamble updated: re-ingest & redraw
+    const ro = this.view.model.readouts || {};
+    const wpSources = [this.d.ymult, ...this.math.map((m) => m.ymult)]
+      .map((n) => n && ro[n] && ro[n].decode ? ro[n].decode.readout : null).filter(Boolean);
     const relevant = [this.d.scale, this.d.position, this.d.offset, this.d.enabled,
       this.d.time_scale, this.d.time_position, this.d.trig_level, this.d.trig_source,
       this.d.ymult, this.d.yoff, this.d.yzero, this.d.xincr, this.d.xzero, this.d.pt_off,
+      ...wpSources,
       ...this.math.flatMap((m) => [m.enabled, m.ymult, m.yoff, m.yzero, m.xincr, m.xzero, m.pt_off])].filter(Boolean);
     if (relevant.some((n) => key === n || key.endsWith("." + n))) {
       for (const ch of this.channels) this._ingest(ch);
@@ -354,6 +361,20 @@ export class ScopeDisplay {
       }
       for (const k of readKeys) {
         await get(k).catch(() => {});
+      }
+      // Ensure decoded preamble fields (ymult/xincr/...) are populated in view.state even if cached on server
+      const syncField = async (pn, ch) => {
+        if (!pn) return;
+        const k = this.key(pn, ch);
+        if (this.view.state[k] && this.view.state[k].value != null) return;
+        const e = await client.request("dev.get", { instance: this.view.id, key: k, fresh: false }).catch(() => null);
+        if (e) this.view.state[k] = e;
+      };
+      for (const ch of active) {
+        for (const pn of preambleKeys) await syncField(pn, ch);
+      }
+      for (const m of activeMath) {
+        for (const pn of [m.ymult, m.yoff, m.yzero, m.xincr, m.xzero, m.pt_off]) await syncField(pn, null);
       }
       for (const ch of active) {
         await get(this.key(this.d.waveform, ch));
